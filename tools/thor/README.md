@@ -17,6 +17,7 @@ the player's own settings from `env/laa_env_play.txt` in that folder.
 | `push_game.sh [build dir]` | strip a game library and push it to files/game/ when it changed (deploy.sh does build/game; e.g. `~/laar-build/android/build/game101` for 1.0.1) |
 | `thor_run.sh out.txt [KEY=VAL...]` | start the game, script the input (`SCRIPT=...`, default: load the autosave), run to frame 3600, pull log.txt and the frame-3000 screenshot (`SHOT_EVERY=n`) |
 | `thor_power.sh tag [KEY=VAL...]` | thor_run + from frame 1800 for 30 s: average CPU cluster / GPU clocks, GPU busy, battery/usb current, temps, slow frames (`pw_report.py`) |
+| `heat_soak.sh tag minutes [KEY=VAL...]` | the village walk repeated for that long (test save); every 5 s GPU busy/clock, CPU clocks, hottest CPU/GPU zone, board temp; then frame stats, game-measured GPU ms, scene resolution (`soak_report.py`, one row per minute). Start with the Thor cool |
 | `thor_heat.sh`, `gpuload.sh tag` | GPU busy x clock (real GPU work, Mcycles/s), temps, per-thread CPU (`threads.py`) |
 | `thor_perf.sh prefix frame secs` | simpleperf (frame pointers) over a window of a run |
 | `watch_play_env.sh tag [KEY=VAL...]` | the player plays: waits for the app, screenrecords in 3-min pieces, captures log.txt + logcat (it notices the app closing only between pieces) |
