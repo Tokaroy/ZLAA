@@ -58,7 +58,7 @@ extern "C" {               /* (the menus, runtime/ui, are C++) */
     X(vkCmdSetBlendConstants) X(vkCmdSetStencilReference) X(vkCmdSetStencilCompareMask) \
     X(vkCmdSetStencilWriteMask) X(vkCmdSetDepthBias) X(vkCmdSetLineWidth) X(vkCmdUpdateBuffer) \
     X(vkCmdFillBuffer) X(vkCmdCopyBuffer) X(vkCmdClearAttachments) X(vkGetBufferDeviceAddress) \
-    X(vkGetMemoryFdKHR) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) \
+    X(vkGetMemoryFdKHR) X(vkCreateQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkCmdBeginQuery) X(vkCmdEndQuery) X(vkGetQueryPoolResults) \
     X(vkWaitSemaphores) X(vkGetSemaphoreCounterValue) X(vkCmdPushConstants) \
     X(vkCreatePipelineCache) X(vkGetPipelineCacheData) X(vkResetCommandPool) \
     X(vkFreeDescriptorSets) X(vkDestroyFramebuffer)

@@ -43,13 +43,16 @@ static struct {
 static uint64_t frames;
 static KEvent *vsync_event, *buffer_event;
 
-/* ---- vsync: a host thread signals the event 60 times a second ---- */
+/* ---- vsync: a host thread signals the event 60 times a second (LAA_VSYNC_HZ=n: n times: the game's own pace at
+ * other rates, a 120 fps test) ---- */
 static void *vsync_thread(void *arg) {
     (void)arg;
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
+    double hz = getenv("LAA_VSYNC_HZ") ? atof(getenv("LAA_VSYNC_HZ")) : 60;
+    long period = hz >= 10 && hz <= 1000 ? (long)(1e9 / hz) : 16666667;
     for (;;) {
-        next.tv_nsec += 16666667;
+        next.tv_nsec += period;
         if (next.tv_nsec >= 1000000000) { next.tv_sec++; next.tv_nsec -= 1000000000; }
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
         if (kernel_wait_resumed()) clock_gettime(CLOCK_MONOTONIC, &next);   /* (the app was in the background) */

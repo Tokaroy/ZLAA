@@ -1296,11 +1296,20 @@ static void draw(const Cmd *r, int indexed) {
             vkCmdBindIndexBuffer(cmd, b, off, type);
             bound.ib = b; bound.ioff = off; bound.itype = type;
         }
+        render_fs_count_begin();                     /* (LAA_FS_COUNT, in the timed frame) */
         for (int k = 0; k < times; k++)
             vkCmdDrawIndexed(cmd, (uint32_t)r->a[2], (uint32_t)r->a[6], 0, (int32_t)r->a[4], (uint32_t)r->a[5]);
     } else {
+        render_fs_count_begin();
         for (int k = 0; k < times; k++)
             vkCmdDraw(cmd, (uint32_t)r->a[2], (uint32_t)r->a[4], (uint32_t)r->a[1], (uint32_t)r->a[3]);
+    }
+    if (render_gpu_timing) {
+        const HostImage *t = st.color[0] ? st.color[0] : st.depth;
+        char target[40];
+        snprintf(target, sizeof target, "%ux%u c%d d%d", t ? t->width : 0, t ? t->height : 0,
+                 st.color[0] ? st.color[0]->format : 0, st.depth ? st.depth->format : 0);
+        render_fs_count_end(st.program.code[STAGE_FRAGMENT], target);
     }
     if (!pass_fs) pass_fs = st.program.code[STAGE_FRAGMENT];
     pass_ndraws++;

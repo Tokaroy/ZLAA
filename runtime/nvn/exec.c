@@ -11,6 +11,7 @@
 #endif
 #include "nvn.h"
 #include "kernel.h"
+#include "guest_memory.h"
 #include "game_lib.h"
 #ifdef LAA_HAVE_SDL
 #include "render/render.h"
@@ -560,7 +561,33 @@ static void stall_start(void) {
 }
 #endif
 
+/* LAA_POKE32=addr=value,... (hex): these 32-bit words of game memory set at every present (debugging: e.g. a game
+ * variable tried at another value; the addresses are one game version's) */
+static void poke_words(void) {
+    static const char *list = (const char *)1;
+    if (list == (const char *)1) list = getenv("LAA_POKE32");
+    for (const char *s = list; s && *s;) {
+        char *end;
+        uint64_t a = strtoull(s, &end, 16);
+        if (*end != '=') break;
+        uint32_t v = (uint32_t)strtoul(end + 1, &end, 16);
+        if (a + 4 <= guest_mem_size) memcpy(guest_mem + a, &v, 4);
+        s = *end == ',' ? end + 1 : end;
+    }
+}
+
 void nvn_present(const Window *w, uint64_t texture) {
+    poke_words();
+    static double slow_ms = -1;                      /* LAA_SLOW_MS=ms (+ LAA_SLOW_FROM=frame): each frame that much longer */
+    static uint64_t slow_from;                       /* (debugging: missed vsyncs on purpose, the game's catch-up) */
+    if (slow_ms < 0) {
+        slow_ms = getenv("LAA_SLOW_MS") ? atof(getenv("LAA_SLOW_MS")) : 0;
+        slow_from = getenv("LAA_SLOW_FROM") ? strtoull(getenv("LAA_SLOW_FROM"), NULL, 0) : 0;
+    }
+    if (slow_ms > 0 && frames >= slow_from) {
+        struct timespec d = { 0, (long)(slow_ms * 1e6) };
+        nanosleep(&d, NULL);
+    }
     static int pinned;
     if (!pinned) {
         pinned = 1;
@@ -638,6 +665,15 @@ void nvn_present(const Window *w, uint64_t texture) {
 #endif
     if (frames == 1 || frames % 300 == 0) {
         fprintf(stderr, "nvn: frame %" PRIu64 " presented\n", frames);
+        static const char *watch = (const char *)1;   /* LAA_WATCH32=addr (hex): that game word, and how much it grew */
+        static uint32_t watched;                       /* (debugging: e.g. the game's update counter) */
+        if (watch == (const char *)1) watch = getenv("LAA_WATCH32");
+        if (watch) {
+            uint64_t a = strtoull(watch, NULL, 16);
+            uint32_t v = a + 4 <= guest_mem_size ? g_ld32(a) : 0;
+            fprintf(stderr, "nvn: watched %#llx = %u (+%u in 300 frames)\n", (unsigned long long)a, v, v - watched);
+            watched = v;
+        }
         if (frame_stats && frames > 1) {
             double gpu_wait = 0;
 #ifdef LAA_HAVE_SDL

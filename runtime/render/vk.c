@@ -255,6 +255,8 @@ static int create_device(void) {
     VkPhysicalDeviceFeatures supported;
     vkGetPhysicalDeviceFeatures(vk.gpu, &supported);
     features.features.shaderInt64 = supported.shaderInt64;
+    if (getenv("LAA_FS_COUNT") && supported.pipelineStatisticsQuery)   /* (submit.c) */
+        features.features.pipelineStatisticsQuery = render_fs_count = 1;
     features.features.shaderImageGatherExtended = supported.shaderImageGatherExtended;
     features.features.textureCompressionBC = supported.textureCompressionBC;
     features.features.textureCompressionASTC_LDR = supported.textureCompressionASTC_LDR;

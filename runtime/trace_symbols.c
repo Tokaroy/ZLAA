@@ -20,8 +20,8 @@ static struct { char name[160]; uint64_t original; } traced[MAX_TRACED];
 static int ntraced;
 
 static void wrapper(CPU *c, int k) {
-    fprintf(stderr, "trace: %s(%#" PRIx64 ", %#" PRIx64 ", %#" PRIx64 ", %#" PRIx64 ", %#" PRIx64 ")\n", traced[k].name,
-            c->x[0], c->x[1], c->x[2], c->x[3], c->x[4]);
+    fprintf(stderr, "trace: %s(%#" PRIx64 ", %#" PRIx64 ", %#" PRIx64 ", %#" PRIx64 ", %#" PRIx64 ") from %#" PRIx64 "\n",
+            traced[k].name, c->x[0], c->x[1], c->x[2], c->x[3], c->x[4], c->x[30]);
     recomp_lookup(traced[k].original)(c);
     fprintf(stderr, "trace: %s -> %#" PRIx64 "\n", traced[k].name, c->x[0]);
 }

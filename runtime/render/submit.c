@@ -221,7 +221,35 @@ static int ntiming;
 static struct { char label[48]; double ms; } seq[MAX_STAMPS];   /* the frame's commands in order */
 static int nseq;
 
+/* LAA_FS_COUNT=1 (with LAA_GPU_TIMING_AT): how many times each draw's fragment shader ran (a pipeline statistics query
+ * around each draw), added up per render target: pixels shaded more than once (overdraw) show as more than w x h */
+int render_fs_count;                             /* (vk.c: the pipelineStatisticsQuery feature is on) */
+static VkQueryPool fs_pool;
+static int nfs;
+static struct { char target[40]; uint64_t fs; } fs_draw[MAX_STAMPS];
+static struct { char target[40]; uint64_t n; int draws; } fs_sum[256];
+static int nfs_sum;
+
+void render_fs_count_begin(void) {
+    if (!render_gpu_timing || !fs_pool || !recording || nfs >= MAX_STAMPS) return;
+    vkCmdBeginQuery(ctx[cur].cmd, fs_pool, (uint32_t)nfs, 0);
+}
+void render_fs_count_end(uint64_t fs, const char *target) {
+    if (!render_gpu_timing || !fs_pool || !recording || nfs >= MAX_STAMPS) return;
+    vkCmdEndQuery(ctx[cur].cmd, fs_pool, (uint32_t)nfs);
+    snprintf(fs_draw[nfs].target, sizeof fs_draw[0].target, "%s", target);
+    fs_draw[nfs++].fs = fs;
+}
+
 static void start_stamps(VkCommandBuffer cmd) {
+    if (render_fs_count && !fs_pool) {
+        VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS,
+                                     .queryCount = MAX_STAMPS,
+                                     .pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT };
+        VK_CHECK(vkCreateQueryPool(vk.device, &qi, NULL, &fs_pool));
+    }
+    if (fs_pool) vkCmdResetQueryPool(cmd, fs_pool, 0, MAX_STAMPS);
+    nfs = 0;
     if (!stamp_pool) {
         VkQueryPoolCreateInfo qi = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP,
                                      .queryCount = MAX_STAMPS };
@@ -240,7 +268,25 @@ void render_timestamp(const char *label) {
     nstamps++;
 }
 
+static void collect_fs_counts(void) {
+    if (!fs_pool || !nfs) return;
+    static uint64_t n[MAX_STAMPS];
+    VK_CHECK(vkGetQueryPoolResults(vk.device, fs_pool, 0, (uint32_t)nfs, sizeof n, n, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    for (int i = 0; i < nfs; i++) {
+        int k = nfs_sum && !strcmp(fs_sum[nfs_sum - 1].target, fs_draw[i].target) ? nfs_sum - 1 : nfs_sum;
+        if (k == nfs_sum) {
+            if (nfs_sum == 256) break;
+            snprintf(fs_sum[nfs_sum++].target, sizeof fs_sum[0].target, "%.39s", fs_draw[i].target);
+            fs_sum[k].n = 0; fs_sum[k].draws = 0;
+        }
+        fs_sum[k].n += n[i];
+        fs_sum[k].draws++;
+    }
+    nfs = 0;
+}
+
 static void collect_stamps(void) {                /* (after the GPU finished the submission) */
+    collect_fs_counts();
     if (nstamps < 2) { nstamps = 0; return; }
     static uint64_t t[MAX_STAMPS];
     VK_CHECK(vkGetQueryPoolResults(vk.device, stamp_pool, 0, (uint32_t)nstamps, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT));
@@ -287,6 +333,10 @@ void render_gpu_timing_frame(uint64_t frame) {    /* (render_present, after the 
             i += n;
         }
         ntiming = nseq = 0;
+        for (int i = 0; i < nfs_sum; i++)                /* LAA_FS_COUNT */
+            fprintf(stderr, "render: fs ran %9llu times in %3d draws  %s\n", (unsigned long long)fs_sum[i].n, fs_sum[i].draws,
+                    fs_sum[i].target);
+        nfs_sum = 0;
     }
     if (at >= 0 && frame + 1 == (uint64_t)at) { render_gpu_timing = 1; passes_before = render_passes; }
 }

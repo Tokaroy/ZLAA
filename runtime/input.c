@@ -6,7 +6,8 @@
  * holds each button (or buttons joined by +) for 10 frames starting at that presented frame, or for n frames with
  * "frame:NAME*n" ("2200:SDOWN*120": walk down for 2 seconds). Names: A B X Y L R ZL ZR PLUS MINUS, the d-pad UP
  * DOWN LEFT RIGHT, the left stick pushed all the way SUP SDOWN SLEFT SRIGHT, the right stick RSUP RSDOWN RSLEFT
- * RSRIGHT.
+ * RSRIGHT. LAA_INPUT_LOOP=first,length: from frame first + length on, the script's frames first..first+length-1
+ * play again and again (a long walk from a short script: tools/thor/heat_soak.sh).
  */
 #include "input.h"
 #include "nvn/nvn.h"
@@ -90,6 +91,14 @@ InputState input_get(void) {
         if (press_frame[b] && frame + 1 - press_frame[b] < PRESS_FRAMES + 1) s.buttons |= 1ull << b;
     pthread_mutex_unlock(&lock);
     if (nscript < 0) load_script();
+    static int64_t loop_first = -1, loop_len;
+    if (loop_first < 0) {
+        loop_first = 0;
+        const char *l = getenv("LAA_INPUT_LOOP");
+        unsigned long long a, b;
+        if (l && sscanf(l, "%llu,%llu", &a, &b) == 2 && b) { loop_first = (int64_t)a; loop_len = (int64_t)b; }
+    }
+    if (loop_len && frame >= (uint64_t)(loop_first + loop_len)) frame = (uint64_t)loop_first + (frame - (uint64_t)loop_first) % (uint64_t)loop_len;
     for (int i = 0; i < nscript; i++) {
         if (frame < script[i].frame || frame >= script[i].frame + script[i].frames) continue;
         s.buttons |= script[i].buttons;

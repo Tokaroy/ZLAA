@@ -173,8 +173,15 @@ static HostShader *make_shader(uint64_t code, uint64_t control, int stage, uint3
             if (!capture_buffer) make_capture_buffer();
             options |= SHADER_DEBUG_CAPTURE;
         }
-        const char *debug_fs = getenv("LAA_DEBUG_FS");   /* (an address, or "all": every fragment shader) */
-        if (!ahead && debug_fs && (strtoull(debug_fs, NULL, 0) == code || (!strcmp(debug_fs, "all") && stage == SHADER_FRAGMENT))) {
+        const char *debug_fs = getenv("LAA_DEBUG_FS");   /* (addresses "a,b,...", or "all": every fragment shader) */
+        int debug_this = debug_fs && !strcmp(debug_fs, "all") && stage == SHADER_FRAGMENT;
+        for (const char *s = debug_fs; s && *s && !debug_this;) {
+            char *end;
+            if (strtoull(s, &end, 0) == code) debug_this = 1;
+            if (end == s) break;
+            s = *end == ',' ? end + 1 : end;
+        }
+        if (!ahead && debug_this) {
             options |= SHADER_DEBUG_CONST;
             if (getenv("LAA_DEBUG_FS_INPUT")) options |= ((int)strtol(getenv("LAA_DEBUG_FS_INPUT"), NULL, 0) + 1) << 8;
         }
