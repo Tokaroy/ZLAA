@@ -582,7 +582,7 @@ int host_files_access(void) {
 }
 
 void host_request_files_access(void) { call_activity("requestFilesAccess", "()V", NULL, NULL); }
-void host_pick_folder(void) { call_activity("pickFolder", "()V", NULL, NULL); }
+void host_pick_folder(void) { if (!getenv("LAA_TEST_PICK")) call_activity("pickFolder", "()V", NULL, NULL); }
 void host_share_log(void) { call_activity("shareLogs", "()V", NULL, NULL); }
 
 /* the game code, built on the device (builder.c) */
@@ -618,7 +618,10 @@ static int take_string(const char *method, char *out, size_t size) {
     return 1;
 }
 
-int host_picked_folder(char *out, size_t size) { return take_string("takePickedFolder", out, size); }
+int host_picked_folder(char *out, size_t size) {
+    if (getenv("LAA_TEST_PICK")) { snprintf(out, size, "%s", getenv("LAA_TEST_PICK")); return 1; }   /* (tests: no picker) */
+    return take_string("takePickedFolder", out, size);
+}
 
 /* the update check: ZLAAActivity asks GitHub (Java has HTTPS built in) */
 void host_update_check(void) { call_activity("checkForUpdate", "()V", NULL, NULL); }
