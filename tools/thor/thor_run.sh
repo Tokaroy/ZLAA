@@ -8,6 +8,15 @@ out=$1; shift
   for kv in "$@"; do printf '%s\n' "$kv"; done; } > $X/env/laa_env.txt
 $W shell input keyevent KEYCODE_WAKEUP
 $W shell am force-stop io.github.zlaa
+# the test saves put back as they were (a run that saves would move the next run's start): from the local folder's
+# testsaves/ (testsave, testsave2), when it has them
+for t in testsave testsave2; do
+  [ -d "$X/testsaves/$t" ] || continue
+  $W shell "rm -rf $A/$t/*/*_type1 2>/dev/null; mkdir -p $A/$t; chmod 2777 $A/$t" # (the app's own .committed copy stays)
+  for d in $(cd "$X/testsaves/$t" && find . -mindepth 1 -type d); do $W shell "mkdir -p $A/$t/${d#./}; chmod 2777 $A/$t/${d#./}"; done
+  $W push "$(xa testsaves/$t)/." $A/$t/ > /dev/null      # (adb can't make folders there itself)
+  $W shell "find $A/$t -type f -name \"*.bin\" -exec chmod 666 {} + 2>/dev/null"
+done
 $W shell "rm -f $A/shots/*"
 $W push "$(xa env/laa_env.txt)" $A/env.txt > /dev/null
 $W logcat -c
