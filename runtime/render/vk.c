@@ -415,6 +415,28 @@ static void *save_cache_now(void *arg);
 static pthread_mutex_t save_lock = PTHREAD_MUTEX_INITIALIZER;
 static int saving;
 
+/* The whole cache now, whatever the once-a-minute rule says: the app leaves (Home, Quit to Start Screen), and a
+ * place visited in its last minute was compiled again next session (the area tour: 50-120 ms pipelines, draws
+ * skipped, every visit). wait: on this thread, done when it returns (the app restarts right after). */
+void vk_save_pipeline_cache_full(int wait) {
+    if (!*cache_path) return;
+    for (int i = 0; i < 500; i++) {                  /* (a save running: after it, at most 5 s) */
+        pthread_mutex_lock(&save_lock);
+        int busy = saving;
+        if (!busy) saving = 1;
+        pthread_mutex_unlock(&save_lock);
+        if (!busy) {
+            pthread_t t;
+            if (wait) save_cache_now(NULL);
+            else if (pthread_create(&t, NULL, save_cache_now, NULL) == 0) pthread_detach(t);
+            else { pthread_mutex_lock(&save_lock); saving = 0; pthread_mutex_unlock(&save_lock); }
+            return;
+        }
+        struct timespec ts = { 0, 10000000 };
+        nanosleep(&ts, NULL);
+    }
+}
+
 void vk_save_pipeline_cache(void) {
     static time_t last;
     time_t now = time(NULL);

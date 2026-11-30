@@ -64,9 +64,11 @@ static struct {
 int render_active(void) { return active; }
 void render_resized(void) { resized = 1; }
 void render_background(int on) {
-    if (on) vk_save_pipeline_cache();
+    if (on) vk_save_pipeline_cache_full(0);
     else window_new = 1;
 }
+
+void render_save_cache_now(void) { vk_save_pipeline_cache_full(1); }
 
 static void *present_thread(void *arg);
 

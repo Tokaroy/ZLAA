@@ -104,6 +104,7 @@ uint32_t vk_memory_type(uint32_t type_bits, VkMemoryPropertyFlags want);   /* ex
 int vk_find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags want);   /* -1 if there is none */
 const char *vk_result_name(VkResult r);
 void vk_save_pipeline_cache(void);
+void vk_save_pipeline_cache_full(int wait);   /* (the app leaves: all of it, now; wait = on this thread) */
 #define VK_CHECK(call) do { VkResult r_ = (call); if (r_ != VK_SUCCESS) vk_fail(#call, r_); } while (0)
 void vk_fail(const char *what, VkResult r);   /* prints, tells the player (vk_fatal_hook) and exits */
 extern char vk_error[400];                    /* why vk_init returned -1, in words for the player */

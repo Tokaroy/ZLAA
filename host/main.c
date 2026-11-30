@@ -732,7 +732,7 @@ int host_update_status(double *done_mb, double *total_mb, char *message, size_t 
 static char **main_argv;
 static void restart_app(void) {
     printf("menu: quit to the start screen: the app starts again\n");
-    render_background(1);                            /* (the pipeline cache saved) */
+    render_save_cache_now();                         /* (written before the process ends) */
     fflush(NULL);
 #ifdef __ANDROID__
     host_restart();

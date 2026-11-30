@@ -30,6 +30,9 @@ for i in $(seq $(( ${MAXSEC:-360} / 5 ))); do
   [ "$($W shell "grep -c 'host backtrace' $A/log.txt" | tr -d "\r")" != "0" ] && { echo CRASHED; break; }
   [ -z "$($W shell pidof io.github.zlaa | tr -d "\r")" ] && { echo "APP EXITED"; break; }
 done
+# Home first (the app saves its pipeline cache when it goes to the background, as when a player leaves it; a force-stop
+# alone lost the pipelines made in the last minute: the full cache is written at most once a minute while playing)
+[ -n "$($W shell pidof io.github.zlaa | tr -d "\r")" ] && { $W shell input keyevent KEYCODE_HOME; sleep 4; }
 tis_b=$($W shell cat $TIS | tr -d "\r")
 $W pull $A/log.txt "$(xa transfer/laa_log.txt)" > /dev/null
 cp $X/transfer/laa_log.txt $out

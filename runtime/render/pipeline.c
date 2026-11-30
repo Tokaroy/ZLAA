@@ -252,9 +252,37 @@ static HostShader *find_shader(uint64_t code, int stage, uint32_t extra_outputs)
     return NULL;
 }
 
+/* LAA_HITCH_LOG: when each shader was queued to be translated ahead, and when that was done (a shader the main
+ * thread translates itself at its first draw says how late the thread was, or that it never had it) */
+#define AHEAD_TRACE 16384
+static struct { uint64_t code; double queued, done; } ahead_trace[AHEAD_TRACE];
+static int ahead_tracing = -1;
+static unsigned ahead_backlog(void);
+
+static void trace_ahead(uint64_t code, int done) {    /* (under ahead_lock) */
+    if (ahead_tracing < 0) ahead_tracing = getenv("LAA_HITCH_LOG") != NULL;
+    if (!ahead_tracing) return;
+    unsigned h = (unsigned)((code >> 4) * 0x9E3779B1u) % AHEAD_TRACE;
+    for (unsigned n = 0; n < AHEAD_TRACE && ahead_trace[h].code && ahead_trace[h].code != code; n++) h = (h + 1) % AHEAD_TRACE;
+    ahead_trace[h].code = code;
+    if (done) ahead_trace[h].done = compile_clock(); else if (!ahead_trace[h].queued) ahead_trace[h].queued = compile_clock();
+}
+
+static void report_late(uint64_t code, int stage);
+static HostShader *ahead_done;
+
 HostShader *render_shader(uint64_t code, uint64_t control, int stage, uint32_t extra_outputs) {
     HostShader *s = find_shader(code, stage, extra_outputs);
     if (s) return s;
+    /* what the translating threads finished since the last present, first: the game loads a scene on its main thread
+     * without presenting, so after a load its shaders were all still waiting (up to 186 ms) and translated again here */
+    static int adopt_late = -1;                      /* LAA_NO_ADOPT_AT_DRAW=1: only at presents, as before */
+    if (adopt_late < 0) adopt_late = getenv("LAA_NO_ADOPT_AT_DRAW") == NULL;
+    if (adopt_late && __atomic_load_n(&ahead_done, __ATOMIC_RELAXED)) {
+        render_adopt_shaders();
+        if ((s = find_shader(code, stage, extra_outputs))) return s;
+    }
+    if (ahead_tracing > 0) report_late(code, stage);
     double t0 = compile_clock();
     s = make_shader(code, control, stage, extra_outputs, 0);
     unsigned b = shader_bucket(code);
@@ -279,7 +307,7 @@ HostShader *render_shader(uint64_t code, uint64_t control, int stage, uint32_t e
 #define AHEAD_MAX 4096
 static Program ahead_queue[AHEAD_MAX];
 static unsigned ahead_head, ahead_tail;
-static HostShader *ahead_done;                       /* translated, for the main thread (chained by next) */
+/* ahead_done (above): translated, for the main thread (chained by next) */
 static pthread_mutex_t ahead_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ahead_cond = PTHREAD_COND_INITIALIZER;
 static double ahead_ms;                              /* time the thread spent (into render_compile_ms) */
@@ -340,11 +368,27 @@ static void warm_up(const HostShader *vs, const HostShader *fs) {
     pthread_mutex_unlock(&ahead_lock);
 }
 
+static unsigned ahead_backlog(void) { return ahead_head - ahead_tail; }
+
 static void ahead_finish(HostShader *s) {
     pthread_mutex_lock(&ahead_lock);
+    trace_ahead(s->code, 1);
     s->next = ahead_done;
     ahead_done = s;
     pthread_mutex_unlock(&ahead_lock);
+}
+
+static void report_late(uint64_t code, int stage) {
+    pthread_mutex_lock(&ahead_lock);
+    unsigned h = (unsigned)((code >> 4) * 0x9E3779B1u) % AHEAD_TRACE;
+    for (unsigned n = 0; n < AHEAD_TRACE && ahead_trace[h].code && ahead_trace[h].code != code; n++) h = (h + 1) % AHEAD_TRACE;
+    double now = compile_clock(), q = ahead_trace[h].code == code ? ahead_trace[h].queued : 0,
+           d = ahead_trace[h].code == code ? ahead_trace[h].done : 0;
+    unsigned backlog = ahead_backlog();
+    pthread_mutex_unlock(&ahead_lock);
+    if (!q) fprintf(stderr, "hitch: shader %#llx (stage %d) at its first draw: never queued ahead\n", (unsigned long long)code, stage);
+    else fprintf(stderr, "hitch: shader %#llx (stage %d) at its first draw: queued %.0f ms before, %s; %u programs waiting\n",
+                 (unsigned long long)code, stage, now - q, d ? "translated ahead (not adopted yet)" : "not translated yet", backlog);
 }
 
 static void *ahead_thread(void *arg) {
@@ -414,6 +458,7 @@ void render_program_made(const Program *p) {
     if (queued_ids[h] == id) { pthread_mutex_unlock(&ahead_lock); return; }
     if (n < 8192) queued_ids[h] = id;
     if (ahead_head - ahead_tail < AHEAD_MAX) ahead_queue[ahead_head++ % AHEAD_MAX] = *p;
+    for (int i = 0; i <= STAGE_COMPUTE; i++) if (p->stages >> i & 1) trace_ahead(p->code[i], 0);
     pthread_cond_signal(&ahead_cond);
     pthread_mutex_unlock(&ahead_lock);
 }
@@ -598,6 +643,7 @@ typedef struct Pipeline {
     int remembered;                  /* made from pipeline_keys.bin: not saved again */
     int next_urgent;                 /* (main thread) moved to the draws' queue */
     int waited;                      /* (main thread) a draw waited the whole budget for it: no more waits */
+    double queued_at, started_at;    /* (LAA_HITCH_LOG) */
 } Pipeline;
 
 #define PIPELINE_BUCKETS 1024
@@ -833,6 +879,7 @@ static void *compile_thread(void *arg) {
         pthread_mutex_unlock(&compile_lock);
         if (__atomic_exchange_n(&p->started, 1, __ATOMIC_ACQ_REL)) continue;   /* (in both queues: done once) */
         double t0 = compile_clock();
+        p->started_at = t0;
         VkPipeline v = create(&p->key);
         compiled(t0);
         pthread_mutex_lock(&compile_lock);
@@ -965,7 +1012,22 @@ VkPipeline render_pipeline(const PipelineKey *k) {
             frame_wait_ms += waited;
             render_hitch.wait_ms += waited;
             if (waited > 1.0 && !__atomic_load_n(&p->ready, __ATOMIC_ACQUIRE)) p->waited = 1;   /* (in vain: not again) */
-            if (!__atomic_load_n(&p->ready, __ATOMIC_ACQUIRE)) render_hitch.not_ready++;
+            if (!__atomic_load_n(&p->ready, __ATOMIC_ACQUIRE)) {
+                render_hitch.not_ready++;
+                if (ahead_tracing > 0) {
+                    pthread_mutex_lock(&compile_lock);
+                    unsigned q = compile_head - compile_tail, a = ahead_pipe_head - ahead_pipe_tail;
+                    pthread_mutex_unlock(&compile_lock);
+                    double now = compile_clock();
+                    fprintf(stderr, "hitch: pipeline fs %#llx not ready: %s, queued %.1f ms ago%s%s, budget %.1f, queues %u + %u ahead\n",
+                            (unsigned long long)k->fs_code, p->remembered ? "remembered" : "new",
+                            p->queued_at ? now - p->queued_at : -1.0,
+                            __atomic_load_n(&p->started, __ATOMIC_ACQUIRE) ? ", started" : ", not started",
+                            "", budget, q, a);
+                    if (__atomic_load_n(&p->started, __ATOMIC_ACQUIRE) && p->started_at)
+                        fprintf(stderr, "hitch:   (started %.1f ms ago)\n", now - p->started_at);
+                }
+            }
             return __atomic_load_n(&p->ready, __ATOMIC_ACQUIRE) ? p->pipeline : VK_NULL_HANDLE;
         }
     Pipeline *p = calloc(1, sizeof *p);
@@ -975,6 +1037,7 @@ VkPipeline render_pipeline(const PipelineKey *k) {
     pthread_mutex_lock(&compile_lock);
     int queued = !sync && compile_head - compile_tail < COMPILE_QUEUE;
     if (queued) {
+        p->queued_at = compile_clock();
         compile_queue[compile_head++ % COMPILE_QUEUE] = p;
         pthread_cond_signal(&compile_cond);
     }
@@ -1095,6 +1158,7 @@ static void pipelines_ahead(void) {
             p->next = pipeline_buckets[b];
             pipeline_buckets[b] = p;
             pthread_mutex_lock(&compile_lock);
+            p->queued_at = compile_clock();
             ahead_pipes[ahead_pipe_head++ % COMPILE_QUEUE] = p;
             pthread_cond_signal(&compile_cond);
             pthread_mutex_unlock(&compile_lock);

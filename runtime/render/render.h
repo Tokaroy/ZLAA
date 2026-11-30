@@ -22,6 +22,7 @@ void render_resized(void);
 /* Android: the app went to the background (1: the pipeline cache is saved, in case Android ends
  * the app there) or came back (0: with a new window). */
 void render_background(int on);
+void render_save_cache_now(void);      /* the pipeline cache saved, done when it returns (before the app restarts) */
 /* Record the GPU side of one NVN command (nvn/exec.c), and finish a submission. */
 void render_command(const Cmd *r);
 void render_submitted(void);
