@@ -1,6 +1,7 @@
 package io.github.zlaa;
 
 import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.net.Uri;
@@ -23,6 +24,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 
 /**
  * ZLAAActivity - SDL's activity, plus what the start screen needs from Android to find the player's game files
@@ -85,6 +87,32 @@ public class ZLAAActivity extends SDLActivity {
         i.putExtra(RestartActivity.PID, android.os.Process.myPid());
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         mSingleton.startActivity(i);
+    }
+
+    /** Settings > About > Share Log: Android's share sheet with this session's log and the one before (LogProvider),
+     *  for a bug report; the receiving app may read just those two files. */
+    public static void shareLogs() {
+        mSingleton.runOnUiThread(() -> {
+            try {
+                File dir = mSingleton.getExternalFilesDir(null);
+                ArrayList<Uri> uris = new ArrayList<>();
+                for (String f : LogProvider.FILES)
+                    if (new File(dir, f).length() > 0) uris.add(LogProvider.uri(f));
+                if (uris.isEmpty()) return;
+                Intent send = new Intent(uris.size() == 1 ? Intent.ACTION_SEND : Intent.ACTION_SEND_MULTIPLE);
+                send.setType("text/plain");
+                if (uris.size() == 1) send.putExtra(Intent.EXTRA_STREAM, uris.get(0));
+                else send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                send.putExtra(Intent.EXTRA_SUBJECT, "ZLAA log");
+                ClipData clip = ClipData.newRawUri("", uris.get(0));   /* (the read permission covers every file in it) */
+                for (int i = 1; i < uris.size(); i++) clip.addItem(new ClipData.Item(uris.get(i)));
+                send.setClipData(clip);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                mSingleton.startActivity(Intent.createChooser(send, "Share ZLAA's log"));
+            } catch (Exception e) {
+                Log.e(TAG, "share log", e);
+            }
+        });
     }
 
     /* ---- updates: GitHub's latest release (the start screen's badge), downloaded and installed in the app ---- */

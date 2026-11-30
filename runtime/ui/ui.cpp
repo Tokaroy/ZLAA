@@ -404,7 +404,12 @@ void update_start_status() {
     if (const char *crash = getenv("LAA_LAST_CRASH")) {   /* (main.c: the last session crashed) */
         const char *name = strrchr(crash, '/');
         note(std::string("The game closed unexpectedly last time. Its report is in crashes/") + (name ? name + 1 : crash) +
-             ".", true);
+#ifdef __ANDROID__
+             ". To report it: Settings \xE2\x80\xBA About \xE2\x80\xBA Share Log.",
+#else
+             ".",
+#endif
+             true);
         unsetenv("LAA_LAST_CRASH");                      /* (said once) */
     }
     std::vector<uint8_t> px;                         /* the game's logo as the title: with game files that have it */
@@ -697,6 +702,9 @@ void build_settings() {
                "runs only from the files of your own copy.</p>"
                "<row id=\"link-row\"><key>Updates and Bug Reports</key><value><span>" LAA_PROJECT_URL_SHORT
                "</span><icon class=\"right\"/></value></row>"
+#ifdef __ANDROID__
+               "<row id=\"log-row\"><key>Share Log</key><value><icon class=\"right\"/></value></row>"
+#endif
                "<p class=\"hint legal\">Open source under the MIT License. Made almost entirely with AI (Claude), "
                "directed and tested by a human. A fan project, not affiliated with or endorsed by Nintendo.</p>"
                "</about>";
@@ -960,6 +968,7 @@ public:
             if (id == "files-row") { choose_game_files(); return; }
             if (id == "space-row") { free_up_space(); return; }
             if (id == "link-row") { SDL_OpenURL(LAA_PROJECT_URL); return; }
+            if (id == "log-row") { host_share_log(); return; }
             if (id == "update") { open_update(); return; }
             if (id == "update-go") { update_go(); return; }
             if (id == "update-notes") { SDL_OpenURL(LAA_PROJECT_URL "/releases/latest"); return; }

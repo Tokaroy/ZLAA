@@ -47,6 +47,7 @@ int host_files_access(void);
 void host_request_files_access(void);
 void host_pick_folder(void);
 int host_picked_folder(char *out, size_t size);
+void host_share_log(void);                /* Android: the share sheet with log.txt and log.prev.txt */
 
 /* Button Remapping (Settings > Input): the menu asks for a controller button; main.c hands it the next one pressed
  * (a source: an SDL gamepad button, or 100 / 101 for the left / right trigger) */

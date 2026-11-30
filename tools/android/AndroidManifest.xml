@@ -50,6 +50,13 @@
             </intent-filter>
         </activity>
 
+        <!-- Settings > About > Share Log: the logs, read-only, for the app the player shares them with (LogProvider.java) -->
+        <provider
+            android:name="io.github.zlaa.LogProvider"
+            android:authorities="io.github.zlaa.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- the pause menu's Quit to Start Screen: ends the app's process and starts it again (RestartActivity.java) -->
         <activity
             android:name="io.github.zlaa.RestartActivity"
