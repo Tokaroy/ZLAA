@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """tour_points.py romfs [--tour] > points.txt: every player start point (TagPlayerStart) in the game's levels, read from the
-player's own romfs (region_common/level/<Level>/<Level>_<cell>.leb): level, start name, cell, x y z, rotation y.
+player's own romfs (region_common/level/<Level>/<Level>_<cell>.leb): level, start name, cell, x y z, rotation y, zone id.
 Actor blocks (zeldamods.org/las/LEB): u64 key (the hex after the actor's label) at 0, position float[3] at 0x14,
-rotation float[3] at 0x20. The list stays outside the repo (game data).
+rotation float[3] at 0x20;
+the room's zone id (u32) at 0x10. The list stays outside the repo (game data).
 --tour: one point per level (its dungeon entrance or front door if it has one), and one per 4x4 block of the
 overworld's 16x16 cells (start points whose names are used once), for tour.sh."""
 import os, re, struct, sys
@@ -21,7 +22,8 @@ for level in sorted(os.listdir(lv)):
             if at < 0: continue
             x, y, z = struct.unpack_from("<3f", data, at + 0x14)
             ry = struct.unpack_from("<f", data, at + 0x24)[0]
-            points.append([level, m.group(2).decode(), f[:-4], f"{x:g}", f"{y:g}", f"{z:g}", f"{ry:g}"])
+            zone = struct.unpack_from("<I", data, at + 0x10)[0]
+            points.append([level, m.group(2).decode(), f[:-4], f"{x:g}", f"{y:g}", f"{z:g}", f"{ry:g}", str(zone)])
 
 if "--tour" in sys.argv:
     chosen, blocks = [], {}
