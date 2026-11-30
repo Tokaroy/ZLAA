@@ -312,11 +312,17 @@ static void on_fatal_signal(int sig, siginfo_t *si, void *uctx) {
             fprintf(stderr, "\nguest memory fault at 0x%" PRIx64 " (block 0x%" PRIx64 "+0x%" PRIx64
                     " state 0x%x perm %d)\n", ga, base, size, state, perm);
         } else {
-            fprintf(stderr, "\nhost memory fault at %p (outside guest memory)\n", si->si_addr);
+            fprintf(stderr, "\nhost memory fault at %p (outside guest memory; guest memory + %#" PRIx64 ")\n", si->si_addr, a - g);
         }
     } else {
         fprintf(stderr, "\nsignal %d\n", sig);
     }
+    KThread *t = kthread_current();                  /* (the registers first, written out: the backtrace walks a */
+    if (t) {                                         /*  stack that may be broken) */
+        fprintf(stderr, "registers of thread %" PRIu64 ":\n", t->id);
+        dump_cpu(&t->cpu);
+    }
+    if (kernel_crash_hook) kernel_crash_hook();
     kernel_dump_state();
     if (kernel_crash_hook) kernel_crash_hook();
     signal(sig, SIG_DFL);
@@ -327,7 +333,7 @@ static void install_crash_handlers(void) {
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_fatal_signal;
-    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;   /* (game threads have a stack for it: kthread.c) */
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);

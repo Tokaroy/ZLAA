@@ -21,6 +21,8 @@
 #include <string.h>
 #include <inttypes.h>
 #include <pthread.h>
+#include <signal.h>
+#include <sys/mman.h>
 #include <sched.h>
 #include <time.h>
 
@@ -149,8 +151,33 @@ static KThread *new_thread(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     return t;
 }
 
+/* Each game thread's own stack for the crash handler (kernel.c: SA_ONSTACK): a thread whose stack overflowed can't
+ * run a handler on it, and the app died with no report (the tour: Chamber Dungeon levels, the fishing boat) */
+#define ALT_STACK_SIZE (256u << 10)
+static __thread void *alt_stack;
+
+static void alt_stack_start(void) {
+#ifdef __linux__
+    void *p = mmap(NULL, ALT_STACK_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return;
+    stack_t ss = { .ss_sp = p, .ss_size = ALT_STACK_SIZE };
+    if (sigaltstack(&ss, NULL) == 0) alt_stack = p; else munmap(p, ALT_STACK_SIZE);
+#endif
+}
+
+static void alt_stack_end(void) {
+#ifdef __linux__
+    if (!alt_stack) return;
+    stack_t ss = { .ss_flags = SS_DISABLE };
+    sigaltstack(&ss, NULL);
+    munmap(alt_stack, ALT_STACK_SIZE);
+    alt_stack = NULL;
+#endif
+}
+
 static void *thread_main(void *p) {
     host_thread_init();
+    alt_stack_start();
     KThread *t = p;
     cur_thread = t;
     CPU *c = &t->cpu;
@@ -271,6 +298,7 @@ void svc_exit_thread(CPU *c) {
     pthread_cond_broadcast(&thread_exited);    /* kthread_run_main may be waiting for this */
     kunlock();
     ksync_signal_all();                   /* WaitSynchronization on a thread ends when it exits */
+    alt_stack_end();
     pthread_exit(NULL);
 }
 
