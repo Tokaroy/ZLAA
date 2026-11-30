@@ -115,6 +115,7 @@ static VkDescriptorSet new_set(VkDescriptorSetLayout layout) {
 typedef struct { uint64_t h1, h2; VkDescriptorSetLayout layout; VkDescriptorSet set; } CachedSet;
 static CachedSet set_cache[RENDER_CONTEXTS][SET_CACHE];
 static unsigned set_cache_used[RENDER_CONTEXTS];
+static uint64_t sets_made;                        /* (not found among the context's: render_stats) */
 
 static void hash_in(uint64_t *h1, uint64_t *h2, uint64_t v) {
     *h1 = (*h1 ^ v) * 0x100000001B3ull;
@@ -125,6 +126,83 @@ static void hash_in(uint64_t *h1, uint64_t *h2, uint64_t v) {
 static void forget_sets(int context) {               /* (recycler thread: the context isn't in use) */
     memset(set_cache[context], 0, sizeof set_cache[context]);
     set_cache_used[context] = 0;
+}
+
+/* Sets kept across submissions and frames (a submission's own table above was emptied ~5 times a frame, as the
+ * frame is sent in parts: ~130 sets made a frame, 3.5% of the main thread in the driver). They come from pools of
+ * their own; the table starts over when it is 3/4 full, a pool is full, or a memory pool was removed (its buffer is
+ * destroyed later, and a new one may get the same handle). A pool left that way is reset once the GPU is past the
+ * last submission that may use its sets. LAA_NO_KEPT_SETS=1: per submission, as before. */
+#define KEPT_POOLS 4
+#define KEPT_SETS 2048
+static struct { VkDescriptorPool pool; uint64_t serial; } kept_pools[KEPT_POOLS];
+static int kept_active = -1;
+static CachedSet kept_table[SET_CACHE];
+static unsigned kept_used, kept_removals;
+
+static int keep_sets(void) {
+    static int off = -1;
+    if (off < 0) off = getenv("LAA_NO_KEPT_SETS") != NULL;
+    return !off;
+}
+
+static void kept_start_over(void) {
+    if (kept_active >= 0) kept_pools[kept_active].serial = render_fence_serial();
+    kept_active = -1;
+    memset(kept_table, 0, sizeof kept_table);
+    kept_used = 0;
+}
+
+static VkDescriptorPool kept_pool(void) {
+    if (kept_active >= 0) return kept_pools[kept_active].pool;
+    for (;;) {
+        for (int i = 0; i < KEPT_POOLS; i++)
+            if (!kept_pools[i].pool) {
+                VkDescriptorPoolSize sizes[3] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, KEPT_SETS * 2 * (18 - RENDER_DYNAMIC_CBUFS) },
+                                                  { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, KEPT_SETS * 2 * RENDER_DYNAMIC_CBUFS },
+                                                  { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, KEPT_SETS * 2 * RENDER_LAYOUT_TEXTURES } };
+                VkDescriptorPoolCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = KEPT_SETS,
+                                                  .poolSizeCount = 3, .pPoolSizes = sizes };
+                VK_CHECK(vkCreateDescriptorPool(vk.device, &ci, NULL, &kept_pools[i].pool));
+                kept_active = i;
+                return kept_pools[i].pool;
+            }
+        for (int i = 0; i < KEPT_POOLS; i++)
+            if (render_serial_done(kept_pools[i].serial)) {
+                VK_CHECK(vkResetDescriptorPool(vk.device, kept_pools[i].pool, 0));
+                kept_active = i;
+                return kept_pools[i].pool;
+            }
+        render_flush();                              /* (all still in use: rare) */
+    }
+}
+
+static VkDescriptorSet kept_set(VkDescriptorSetLayout layout, VkWriteDescriptorSet *writes, uint32_t nw, uint64_t h1, uint64_t h2) {
+    if (kept_removals != render_pool_removals || kept_used >= SET_CACHE * 3 / 4) {
+        kept_start_over();
+        kept_removals = render_pool_removals;
+    }
+    CachedSet *slot = NULL;
+    for (unsigned k = 0; k < SET_CACHE; k++) {
+        CachedSet *e = &kept_table[(h1 + k) % SET_CACHE];
+        if (!e->set) { slot = e; break; }
+        if (e->h1 == h1 && e->h2 == h2 && e->layout == layout) return e->set;
+    }
+    sets_made++;
+    VkDescriptorSetAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                       .descriptorPool = kept_pool(), .descriptorSetCount = 1, .pSetLayouts = &layout };
+    VkDescriptorSet set;
+    if (vkAllocateDescriptorSets(vk.device, &ai, &set) != VK_SUCCESS) {
+        kept_start_over();                           /* (the pool is full: a fresh one, a fresh table) */
+        ai.descriptorPool = kept_pool();
+        VK_CHECK(vkAllocateDescriptorSets(vk.device, &ai, &set));
+        slot = &kept_table[h1 % SET_CACHE];
+    }
+    for (uint32_t i = 0; i < nw; i++) writes[i].dstSet = set;
+    vkUpdateDescriptorSets(vk.device, nw, writes, 0, NULL);
+    *slot = (CachedSet){ h1, h2, layout, set };
+    kept_used++;
+    return set;
 }
 
 static VkDescriptorSet get_set(VkDescriptorSetLayout layout, VkWriteDescriptorSet *writes, uint32_t nw) {
@@ -144,6 +222,7 @@ static VkDescriptorSet get_set(VkDescriptorSetLayout layout, VkWriteDescriptorSe
         }
     }
     render_cmd();
+    if (!no_cache && keep_sets()) return kept_set(layout, writes, nw, h1, h2);
     int c = render_context();
     CachedSet *slot = NULL;
     if (!no_cache)
@@ -152,6 +231,7 @@ static VkDescriptorSet get_set(VkDescriptorSetLayout layout, VkWriteDescriptorSe
             if (!e->set) { slot = e; break; }
             if (e->h1 == h1 && e->h2 == h2 && e->layout == layout) return e->set;
         }
+    sets_made++;
     VkDescriptorSet set = new_set(layout);
     if (render_context() != c) slot = NULL;          /* (the pool was full: a new context, its own table) */
     for (uint32_t i = 0; i < nw; i++) writes[i].dstSet = set;
@@ -807,6 +887,27 @@ static void put_buffer_table(uint8_t *at, const Range *r, int n) {
     }
 }
 
+/* The last graphics c0 (storage buffer addresses of every stage): the same for both stages of a draw and for most
+ * draws after it, so it is reused while the storage buffers, the pools and the submission are the same. Its offset
+ * is dynamic: a new c0 per draw meant binding the descriptor set again for every draw. */
+static struct { uint64_t serial; unsigned generation; Range storage[SHADER_FRAGMENT + 1][16]; VkBuffer buffer; VkDeviceSize offset; } c0_last;
+
+static int c0_reusable(void) {
+    static int off = -1;                             /* LAA_NO_C0_REUSE=1: a new one every time, as before */
+    if (off < 0) off = getenv("LAA_NO_C0_REUSE") != NULL;
+    render_cmd();                                    /* (recording: a c0 kept is of this submission only) */
+    return !off && c0_last.buffer && c0_last.serial == render_fence_serial() && c0_last.generation == render_pool_generation &&
+           !memcmp(c0_last.storage, st.storage, sizeof c0_last.storage);
+}
+
+static void c0_keep(VkBuffer b, VkDeviceSize off) {
+    c0_last.serial = render_fence_serial();
+    c0_last.generation = render_pool_generation;
+    memcpy(c0_last.storage, st.storage, sizeof c0_last.storage);
+    c0_last.buffer = b;
+    c0_last.offset = off;
+}
+
 /* The stage's descriptor writes (their set comes later: get_set), and its constant buffers'
  * dynamic offsets: dyn[slot] for c0..c15 */
 static int fill_stage(HostShader *sh, int stage, VkWriteDescriptorSet *writes, uint32_t *nw,
@@ -818,7 +919,9 @@ static int fill_stage(HostShader *sh, int stage, VkWriteDescriptorSet *writes, u
         VkDescriptorBufferInfo *bi = &buffers[(*nb)++];
         *bi = (VkDescriptorBufferInfo){ zero_buffer(), 0, 0x10000 };
         uint64_t addr = 0, size = 0;
-        if (slot == 0) {                             /* the driver's constants: storage buffer addresses */
+        if (slot == 0 && stage != SHADER_COMPUTE && c0_reusable()) {
+            *bi = (VkDescriptorBufferInfo){ c0_last.buffer, c0_last.offset, 0x800 };
+        } else if (slot == 0) {                      /* the driver's constants: storage buffer addresses */
             VkBuffer b;
             VkDeviceSize off;
             uint8_t *c0 = render_uniforms(0x800, &b, &off);
@@ -832,6 +935,7 @@ static int fill_stage(HostShader *sh, int stage, VkWriteDescriptorSet *writes, u
                 put_buffer_table(c0 + 0x310, st.storage[SHADER_COMPUTE], 16);
             } else {
                 for (int s = 0; s <= SHADER_FRAGMENT; s++) put_buffer_table(c0 + 0x110 + 0x400 * s, st.storage[s], 16);
+                c0_keep(b, off);
             }
             *bi = (VkDescriptorBufferInfo){ b, off, 0x800 };
         }
@@ -913,7 +1017,7 @@ static int fill_stage(HostShader *sh, int stage, VkWriteDescriptorSet *writes, u
 /* DRAW_ARRAYS: a = mode, first, count, base instance, instances
  * DRAW_ELEMENTS: a = mode, index type, count, index buffer, base vertex, base instance, instances */
 /* draw statistics, printed with the frame count (render_stats) */
-static struct { uint64_t done, no_shader, failed_shader, other, dispatches; } stats;
+static struct { uint64_t done, no_shader, failed_shader, other, dispatches, set_binds, pipeline_binds; } stats;
 
 /* ---- buffer writes, in order with draws and dispatches ----
  * Buffers live in the game's memory pools, which the GPU uses in place (buffer.c), so a copy
@@ -1036,9 +1140,11 @@ static void dispatch(const Cmd *r, int indirect) {
 }
 
 void render_stats(void) {
-    fprintf(stderr, "render: draws %llu done, skipped: %llu without shaders, %llu untranslated shaders, %llu other\n",
+    fprintf(stderr, "render: draws %llu done, skipped: %llu without shaders, %llu untranslated shaders, %llu other; "
+            "%llu pipeline binds, %llu set binds, %llu sets made\n",
             (unsigned long long)stats.done, (unsigned long long)stats.no_shader,
-            (unsigned long long)stats.failed_shader, (unsigned long long)stats.other);
+            (unsigned long long)stats.failed_shader, (unsigned long long)stats.other,
+            (unsigned long long)stats.pipeline_binds, (unsigned long long)stats.set_binds, (unsigned long long)sets_made);
     if (stats.dispatches) fprintf(stderr, "render: %llu compute dispatches\n", (unsigned long long)stats.dispatches);
     render_collect_compile_stats();
     if (render_compiles) {                           /* new pipelines: keep them for next time */
@@ -1227,10 +1333,12 @@ static void draw(const Cmd *r, int indexed) {
     if (!known || bound.pipeline != pipeline) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         bound.pipeline = pipeline;
+        stats.pipeline_binds++;
     }
     if (!known || bound.set != set || memcmp(bound.dyn, dyn, sizeof bound.dyn)) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, render_pipeline_layout(), 0, 1, &set, 2 * RENDER_DYNAMIC_CBUFS, dyn);
         bound.set = set;
+        stats.set_binds++;
         memcpy(bound.dyn, dyn, sizeof bound.dyn);
     }
     VkBuffer vb[16];                                 /* the streams used, bound in runs of neighbours */

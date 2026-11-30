@@ -91,6 +91,8 @@ void render_barrier(VkCommandBuffer cmd);
 void *render_staging(uint64_t size, uint64_t *offset);
 VkBuffer render_staging_buffer(void);
 /* Uniform data written by the CPU (e.g. our c0), valid until the next flush */
+extern unsigned render_pool_generation;          /* (buffer.c: pools added or removed) */
+extern unsigned render_pool_removals;            /* (buffer.c: pools removed) */
 void *render_uniforms(uint32_t size, VkBuffer *buffer, VkDeviceSize *offset);
 
 /* ---- GPU access to guest memory (buffer.c) ---- */

@@ -288,9 +288,10 @@ static void check_cpu_writes(HostImage *h) {
     }
     if (h->gpu_written && frame_no - h->gpu_frame < GPU_QUIET) return;
     int hot = h->hot_until > frame_no;
-    uint64_t size = storage_bytes(h);
     if (!hot || !h->hash_valid) {
-        if (frame_no - h->checked < CHECK_EVERY || size > budget) return;
+        if (frame_no - h->checked < CHECK_EVERY) return;
+        uint64_t size = storage_bytes(h);            /* (only now: texture_storage_size was 0.6% of the main thread) */
+        if (size > budget) return;
         budget -= size;
     }
     h->checked = frame_no;

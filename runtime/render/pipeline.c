@@ -603,11 +603,13 @@ typedef struct Pipeline {
 #define PIPELINE_BUCKETS 1024
 static Pipeline *pipeline_buckets[PIPELINE_BUCKETS];
 
-static uint32_t hash(const void *p, size_t n) {
+static uint32_t hash(const void *p, size_t n) {   /* (8 bytes a step: one a step was 2.5% of the main thread) */
     const uint8_t *b = p;
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
-    return h;
+    uint64_t h = 0xCBF29CE484222325ull, w;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) { memcpy(&w, b + i, 8); h = (h ^ w) * 0x100000001B3ull; h ^= h >> 29; }
+    for (; i < n; i++) h = (h ^ b[i]) * 0x100000001B3ull;
+    return (uint32_t)(h ^ h >> 32);
 }
 
 /* LAA_PIPE_STATS=fs,fs (hex) or all: the driver's statistics of pipelines with those fragment shaders (registers,

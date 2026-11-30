@@ -33,6 +33,8 @@ typedef struct {
 
 static Import *imports;
 static int nimports, imports_cap;
+unsigned render_pool_generation;                     /* changes whenever a pool is added or removed */
+unsigned render_pool_removals;                       /* and when one is removed */
 static int last_import = -1;                         /* where render_guest_buffer last found its pool */
 
 static Import *new_import(void) {
@@ -157,7 +159,7 @@ void render_pool_created(uint64_t storage, uint64_t size) {
                     (unsigned long long)storage, (unsigned long long)size, (unsigned long long)imports[i].storage);
             return;
         }
-    if (export_pool(storage, size, new_import()) == 0) nimports++;
+    if (export_pool(storage, size, new_import()) == 0) { nimports++; render_pool_generation++; }
 }
 
 /* A finalized pool's buffer and memory, freed once the GPU is past the last submission that may
@@ -200,6 +202,8 @@ void render_pool_destroyed(uint64_t storage, uint64_t size) {
         graves[ngraves++] = (typeof(graves[0])){ im->buffer, im->memory, render_fence_serial() };
         *im = imports[--nimports];
         last_import = -1;
+        render_pool_generation++;
+        render_pool_removals++;
         return;
     }
 }
@@ -233,5 +237,6 @@ int render_guest_buffer(uint64_t address, VkBuffer *buffer, VkDeviceSize *offset
     *buffer = imports[nimports].buffer;
     *offset = address - storage;
     nimports++;
+    render_pool_generation++;
     return 0;
 }
