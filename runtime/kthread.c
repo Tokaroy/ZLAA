@@ -177,6 +177,7 @@ void host_main_core(int cpu) {
     cpu_set_t all;                                   /* (LAA_NO_SPREAD=1: they inherit it, as before) */
     if (getenv("LAA_NO_SPREAD") || sched_getaffinity(0, sizeof all, &all) != 0) return;
     CPU_CLR(cpu, &all);
+    if (getenv("LAA_FREE_CORE")) CPU_CLR(atoi(getenv("LAA_FREE_CORE")), &all);   /* (a core kept free: heat tests) */
     if (!CPU_COUNT(&all)) return;
     other_cores = all;
     __atomic_store_n(&have_other_cores, 1, __ATOMIC_RELEASE);
