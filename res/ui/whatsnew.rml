@@ -13,6 +13,7 @@
             <news-item><dot />Export and import your saves (Settings › Interface).</news-item>
             <news-item><dot />Share Log: send your log for a bug report (Settings › About).</news-item>
             <news-item><dot />Less stutter when you return to a place.</news-item>
+            <news-item><dot />Less stutter when going into houses and caves.</news-item>
             <news-item><dot />Performance improvements.</news-item>
         </news-list>
         <menu-list>
