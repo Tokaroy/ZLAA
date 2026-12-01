@@ -48,7 +48,7 @@ your romfs ───────────────────────
 
 ## Where it stands
 
-ZLAA is young. The first areas of the game (Mabe Village, Toronbo Shores, Mysterious Forest, etc.) play at a steady 60 fps at 720p on the AYN Thor, with sound and the game's own dynamic resolution. Beyond that, little has been played yet, so expect surprises. If something breaks, please [open an issue](../../issues) and include your device, your game version and the app's `log.txt` (in `Android/data/io.github.zlaa/files/`). I'm currently playing through and will patch out any bugs I come across.
+ZLAA is young. The first areas of the game (Mabe Village, Toronbo Shores, Mysterious Forest, etc.) play at a steady 60 fps at 720p on the AYN Thor, with sound and the game's own dynamic resolution. Beyond that, little has been played yet, so expect surprises. If something breaks, please [open an issue](../../issues) and include your device, your game version and your log (Settings › About › Share Log). I'm currently playing through and will patch out any bugs I come across.
 
 ### Rough edges
 
@@ -119,13 +119,12 @@ No. Those files are encrypted, and opening them needs keys from a console. ZLAA 
 
 Yes, and it's much faster than on a phone. Download **ZLAA Builder** for Windows or Linux from the same release as your app and unpack it. Then start `Build Game.bat` (Windows) or `build-game.sh` (Linux) and choose your dump's folder, the one with `exefs` and `romfs`. When it's done, copy the `libgame-<build id>.so` it made into one of these places on your phone:
 
-- the Download folder
-- the folder that holds your game files
+- the folder that holds your game files (beside `exefs` and `romfs`)
 - `Android/data/io.github.zlaa/files/game`
 
 #### Where are my saves?
 
-In `/sdcard/Android/data/io.github.zlaa/files/save/`.
+In `/sdcard/Android/data/io.github.zlaa/files/save/`. To copy them somewhere easier to reach, or to bring saves in from another device, use Settings › Interface › Export Saves / Import Saves.
 
 # Building
 
