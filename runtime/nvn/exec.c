@@ -294,9 +294,21 @@ void nvn_pool_changed(uint64_t storage, uint64_t size, int created) {
 #ifdef LAA_HAVE_SDL
     if (render_active()) {
         double t0 = now_ms();
-        pthread_mutex_lock(&gpu_lock);
-        if (created) render_pool_created(storage, size);
-        else render_pool_destroyed(storage, size);
+        static int old_way = -1;                     /* LAA_POOL_LOCKED=1: all of it under the GPU lock, as before */
+        if (old_way < 0) old_way = getenv("LAA_POOL_LOCKED") != NULL;
+        if (old_way) pthread_mutex_lock(&gpu_lock);
+        if (created) {
+            void *prepared = render_pool_prepare(storage, size);
+            if (!old_way) pthread_mutex_lock(&gpu_lock);
+            render_pool_created(storage, size, prepared);
+        } else {
+            if (!old_way) pthread_mutex_lock(&gpu_lock);
+            int exported = render_pool_exported(storage, size);
+            if (!old_way) pthread_mutex_unlock(&gpu_lock);
+            void *pages = exported ? render_pool_copy_out(storage, size) : NULL;
+            if (!old_way) pthread_mutex_lock(&gpu_lock);
+            render_pool_destroyed(storage, size, pages);
+        }
         pthread_mutex_unlock(&gpu_lock);
         if (sync_tracing())
             fprintf(stderr, "sync: %.2f pool %#" PRIx64 " (+%#" PRIx64 ") %s on thread %d in %.2f ms\n", now_ms(), storage, size,

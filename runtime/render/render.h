@@ -70,8 +70,11 @@ void render_guest_write(uint64_t address, const void *data, uint32_t size);
 int render_guest_timestamp(uint64_t address);   /* {0, GPU time in NVN ticks} there when the GPU gets there; 0 if recorded */
 void render_timestamps_update(void);            /* store the timestamps of finished submissions */
 /* The game made a memory pool, or is about to finalize one (buffer.c: its pages may become GPU memory) */
-void render_pool_created(uint64_t storage, uint64_t size);
-void render_pool_destroyed(uint64_t storage, uint64_t size);
+void *render_pool_prepare(uint64_t storage, uint64_t size);                 /* (no GPU lock: the slow parts) */
+void render_pool_created(uint64_t storage, uint64_t size, void *prepared);   /* (under it) */
+int render_pool_exported(uint64_t storage, uint64_t size);                  /* (under it) */
+void *render_pool_copy_out(uint64_t storage, uint64_t size);                /* (no lock) */
+void render_pool_destroyed(uint64_t storage, uint64_t size, void *pages);   /* (under it) */
 /* The pause menu shows (1): the game's frames are kept as its background, not shown (render_ui.h) */
 void render_ui_set(int on);
 

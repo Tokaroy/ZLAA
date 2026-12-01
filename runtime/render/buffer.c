@@ -92,7 +92,9 @@ static int export_dedicated(void) {
     return dedicated;
 }
 
-static int export_pool(uint64_t storage, uint64_t size, Import *out) {
+/* The pool's Vulkan memory, mapped outside guest memory with the pool's contents copied in (*pages): the slow
+ * part, done without the GPU lock (render_pool_prepare); render_pool_created then puts the pages in place. */
+static int export_prepare(uint64_t storage, uint64_t size, Import *out, void **pages_out) {
     uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE);
     if (storage % page || size % page) {
         fprintf(stderr, "render: pool %#llx (+%#llx) isn't in whole host pages\n", (unsigned long long)storage,
@@ -131,35 +133,59 @@ static int export_pool(uint64_t storage, uint64_t size, Import *out) {
                                 .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT };
     int fd = -1;
     VK_CHECK(vkGetMemoryFdKHR(vk.device, &gi, &fd));
-    /* Map the new memory outside guest memory, copy the pool's contents in, then put those
-     * pages where the pool is. The mapping keeps the memory referenced; the fd isn't needed. */
+    /* Map the new memory outside guest memory and copy the pool's contents in (render_pool_created puts those
+     * pages where the pool is). The mapping keeps the memory referenced; the fd isn't needed. */
     void *pages = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
-    if (pages == MAP_FAILED) {
-        perror("render: mmap of exported pool memory");
-    } else {
+    if (pages != MAP_FAILED) {
         memcpy(pages, gptr(storage), size);
-        if (gmem_place(storage, size, pages) == 0) {
-            out->storage = storage;
-            out->size = size;
-            return 0;
-        }
-        munmap(pages, size);
+        out->storage = storage;
+        out->size = size;
+        *pages_out = pages;
+        return 0;
     }
+    perror("render: mmap of exported pool memory");
     vkFreeMemory(vk.device, out->memory, NULL);
     vkDestroyBuffer(vk.device, out->buffer, NULL);
     return -1;
 }
 
-void render_pool_created(uint64_t storage, uint64_t size) {
-    if (!vk.fd_export || !storage || !size) return;
+/* Pools change on the game's worker threads (the map streams in and out) while the main thread records frames
+ * under the GPU lock. Making or dropping a pool's Vulkan memory and copying the pool (up to 258 MB: a 63 ms
+ * copy held the lock and stalled a frame by 60 ms each time Link went into a house) needs no lock: it is done
+ * first (render_pool_prepare, render_pool_copy_out), and only the quick part under the lock. */
+typedef struct { Import im; void *pages; } Prepared;
+
+void *render_pool_prepare(uint64_t storage, uint64_t size) {          /* (no GPU lock) */
+    if (!vk.fd_export || !storage || !size) return NULL;
+    Prepared *p = malloc(sizeof *p);
+    if (p && export_prepare(storage, size, &p->im, &p->pages) == 0) return p;
+    free(p);
+    return NULL;
+}
+
+static void drop_prepared(Prepared *p, uint64_t size) {
+    munmap(p->pages, size);
+    vkFreeMemory(vk.device, p->im.memory, NULL);
+    vkDestroyBuffer(vk.device, p->im.buffer, NULL);
+    free(p);
+}
+
+void render_pool_created(uint64_t storage, uint64_t size, void *prepared) {   /* (under the GPU lock) */
+    Prepared *p = prepared;
+    if (!p) return;
     for (int i = 0; i < nimports; i++)
         if (storage < imports[i].storage + imports[i].size && imports[i].storage < storage + size) {
             fprintf(stderr, "render: pool %#llx (+%#llx) overlaps pool %#llx: not shared with the GPU\n",
                     (unsigned long long)storage, (unsigned long long)size, (unsigned long long)imports[i].storage);
+            drop_prepared(p, size);
             return;
         }
-    if (export_pool(storage, size, new_import()) == 0) { nimports++; render_pool_generation++; }
+    if (gmem_place(storage, size, p->pages) != 0) { drop_prepared(p, size); return; }
+    *new_import() = p->im;
+    nimports++;
+    render_pool_generation++;
+    free(p);
 }
 
 /* A finalized pool's buffer and memory, freed once the GPU is past the last submission that may
@@ -181,31 +207,43 @@ void render_pools_reap(void) {                       /* (under the GPU lock: at 
     }
 }
 
-void render_pool_destroyed(uint64_t storage, uint64_t size) {
-    if (!vk.fd_export) return;
+static int find_import(uint64_t storage, uint64_t size) {
+    for (int i = 0; i < nimports; i++)
+        if (imports[i].storage == storage && imports[i].size == size) return i;
+    return -1;
+}
+
+int render_pool_exported(uint64_t storage, uint64_t size) {           /* (under the GPU lock) */
+    return vk.fd_export && find_import(storage, size) >= 0;
+}
+
+/* The game keeps its memory and what's in it: a copy in ordinary pages, which take the guest addresses over in
+ * render_pool_destroyed (the GPU keeps using the Vulkan memory until it is freed). (No GPU lock: the game finalizes
+ * a pool nothing of its own uses any more, and the pool stays in our table until then.) */
+void *render_pool_copy_out(uint64_t storage, uint64_t size) {
+    void *pages = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pages == MAP_FAILED) { perror("render: mmap"); return NULL; }
+    memcpy(pages, gptr(storage), size);
+    return pages;
+}
+
+void render_pool_destroyed(uint64_t storage, uint64_t size, void *pages) {   /* (under the GPU lock) */
+    if (!vk.fd_export || !pages) return;
     render_pools_reap();
-    for (int i = 0; i < nimports; i++) {
-        Import *im = &imports[i];
-        if (im->storage != storage || im->size != size) continue;
-        /* The game keeps its memory and what's in it: copy that into ordinary pages, which take
-         * the guest addresses over (the GPU keeps using the Vulkan memory until it is freed) */
-        void *pages = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (pages == MAP_FAILED) { perror("render: mmap"); return; }
-        memcpy(pages, gptr(storage), size);
-        if (gmem_place(storage, size, pages) != 0) { munmap(pages, size); return; }
-        static int flush = -1;                       /* LAA_POOL_FLUSH=1: wait for the GPU and free at once, as before */
-        if (flush < 0) flush = getenv("LAA_POOL_FLUSH") != NULL;
-        if (ngraves == GRAVES || flush) {            /* (many at once: wait, as before) */
-            render_flush();
-            render_pools_reap();
-        }
-        graves[ngraves++] = (typeof(graves[0])){ im->buffer, im->memory, render_fence_serial() };
-        *im = imports[--nimports];
-        last_import = -1;
-        render_pool_generation++;
-        render_pool_removals++;
-        return;
+    int i = find_import(storage, size);
+    if (i < 0 || gmem_place(storage, size, pages) != 0) { munmap(pages, size); return; }
+    Import *im = &imports[i];
+    static int flush = -1;                           /* LAA_POOL_FLUSH=1: wait for the GPU and free at once, as before */
+    if (flush < 0) flush = getenv("LAA_POOL_FLUSH") != NULL;
+    if (ngraves == GRAVES || flush) {                /* (many at once: wait, as before) */
+        render_flush();
+        render_pools_reap();
     }
+    graves[ngraves++] = (typeof(graves[0])){ im->buffer, im->memory, render_fence_serial() };
+    *im = imports[--nimports];
+    last_import = -1;
+    render_pool_generation++;
+    render_pool_removals++;
 }
 
 uint64_t render_guest_device_address(uint64_t address) {
