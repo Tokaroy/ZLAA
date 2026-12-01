@@ -26,6 +26,7 @@ extern "C" {
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -427,10 +428,8 @@ void build_settings();
 
 /* ---- Game Files: the player picks the folder holding their dump (exefs/ and romfs/, or the exefs folder itself
  * with romfs/ beside it). Android asks for "All files access" first, so the files are read where they are ---- */
-int picking;                       /* 1: waiting for the permission, 2: for the picker, 3: the permission, then Export */
-int pick_saves;                                          /* the folder picked is for Import Saves (else Game Files) */
-void export_saves();
-void import_saves(const std::string &picked);
+int picking;                                             /* 1: waiting for the permission, 2: for the picker */
+
 
 bool is_dir(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode); }
 bool is_file(const std::string &p) { struct stat st; return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode); }
@@ -465,7 +464,6 @@ void use_game_folder(const std::string &dir) {
 }
 
 void choose_game_files() {
-    pick_saves = 0;
     if (!host_files_access()) {
         picking = 1;
         note("Allow \u201cAll files access\u201d for ZLAA in the page that opens, then come back: it reads your game "
@@ -474,19 +472,16 @@ void choose_game_files() {
         return;
     }
     picking = 2;
-    pick_saves = 0;
     note("Choose the folder with your dump's exefs and romfs folders.", false);
     host_pick_folder();
 }
 
 void poll_picking() {
     if (picking == 1 && host_files_access()) { picking = 2; host_pick_folder(); }
-    if (picking == 3 && host_files_access()) { picking = 0; export_saves(); }
     char dir[4096];
     if (picking == 2 && host_picked_folder(dir, sizeof dir)) {
         picking = 0;
-        if (pick_saves) { if (dir[0]) import_saves(dir); }
-        else if (dir[0]) use_game_folder(dir);
+        if (dir[0]) use_game_folder(dir);
         else note("", false);
     }
 }
@@ -699,7 +694,7 @@ void build_settings() {
                "</span><icon class=\"folder\"/></value></row>" + rows;
 #ifdef __ANDROID__
     if (tab == "Interface" && showing == 1)
-        rows += "<row id=\"export-row\"><key>Export Saves</key><value><span>Download/ZLAA</span></value></row>"
+        rows += "<row id=\"export-row\"><key>Export Saves</key><value><icon class=\"right\"/></value></row>"
                 "<row id=\"import-row\"><key>Import Saves</key><value><icon class=\"folder\"/></value></row>";
     if (tab == "Interface" && showing == 1)
         rows += "<row id=\"space-row\"><key>Free Up Space</key><value><span>" + esc(space_label()) + "</span></value></row>";
@@ -820,39 +815,27 @@ void remove_tree(const std::string &p) {
     }
 }
 
-/* ---- Saves (Settings > Interface, the start screen only: the game isn't running): Export copies them to
- * Download/ZLAA/saves-<time>; Import takes them from a folder the player picks (one Export made, or the game's save
- * folder from a Switch backup or an emulator: savedataN.bin), after copying the ones there were to Download/ZLAA.
- * The save folder: program id / our user id (applet.c) _type1 (fs.c). Writing to Download needs "All files access",
- * as reading the picked folder does. ---- */
+/* ---- Saves (Settings > Interface, the start screen only: the game isn't running), through Android's own dialogs
+ * (ZLAAActivity), as emulators do: Export writes the save files into a .zip where the player chooses; Import takes a
+ * .zip (an export, or any zip of a save folder) or the save files themselves (savedataN.bin from a Switch save backup
+ * or an emulator) into a work folder, checks them, keeps the saves there were in the app's save-backups/ (the newest
+ * 5), and copies the new ones in. The save folder: program id / our user id (applet.c) _type1 (fs.c). Tests:
+ * LAA_TEST_PICK=folder imports from that folder without the picker. ---- */
 const char kSaveUser[] = "/01006bb00c6f0000/4c41415245434f4d0000000000000001_type1";
 std::string saves_note;                                  /* what the last Export or Import did (the help pane) */
 bool saves_bad;
+int saves_waiting;                                       /* 1: for the export dialog, 2: for the import picker */
 
 std::string save_folder() {
     const char *d = getenv("LAA_SAVE_DIR");
     return d ? std::string(d) + kSaveUser : "";
 }
 
-std::string export_root() {
-#ifdef __ANDROID__
-    return "/storage/emulated/0/Download/ZLAA";
-#else
-    const char *h = getenv("HOME");
-    return std::string(h ? h : ".") + "/Downloads/ZLAA";
-#endif
-}
-
-std::string shown_folder(const std::string &p) {       /* "Download/ZLAA, in saves-..." (wraps in the help pane) */
-    size_t slash = p.find_last_of('/');
-    std::string parent = p.substr(0, slash), storage = "/storage/emulated/0/";
-    if (parent.rfind(storage, 0) == 0) parent = parent.substr(storage.size());
-    return parent + ", in " + p.substr(slash + 1);
-}
-
-std::string shown_path(const std::string &p) {          /* (without the storage's own folders) */
-    const std::string storage = "/storage/emulated/0/";
-    return p.rfind(storage, 0) == 0 ? p.substr(storage.size()) : p;
+std::string app_folder() {                               /* (where save/ is: the app's own folder) */
+    const char *d = getenv("LAA_SAVE_DIR");
+    std::string s = d ? d : ".";
+    size_t slash = s.find_last_of('/');
+    return slash == std::string::npos ? "." : s.substr(0, slash);
 }
 
 bool numbered(const char *name, const char *prefix) {    /* prefix + digits + ".bin" */
@@ -912,10 +895,10 @@ std::string time_stamp() {
 
 void show_saves_help(bool import) {
     std::string h = import
-        ? "<heading>Import Saves</heading><p>Replaces your saves with those in a folder you choose: one made by "
-          "Export Saves, or the game's save folder from a Switch save backup or an emulator (the folder with "
-          "savedata0.bin in it). Your saves from before are copied to Download/ZLAA first.</p>"
-        : "<heading>Export Saves</heading><p>Copies your saves to a new folder in Download/ZLAA: a backup, or to take "
+        ? "<heading>Import Saves</heading><p>Replaces your saves with others: choose a .zip made by Export Saves, or "
+          "the save files themselves (savedata0.bin and the others) from a Switch save backup or an emulator. Your "
+          "saves from before are kept in the app's folder, in save-backups.</p>"
+        : "<heading>Export Saves</heading><p>Saves your saves as a .zip file where you choose: a backup, or to take "
           "them to another device.</p>";
     if (!saves_note.empty()) h += std::string("<p") + (saves_bad ? " class=\"bad\"" : "") + ">" + esc(saves_note) + "</p>";
     settings_doc->GetElementById("help")->SetInnerRML(h);
@@ -928,52 +911,37 @@ void saves_said(const std::string &text, bool bad, bool import) {
     show_saves_help(import);
 }
 
+void import_saves(const std::string &from);
+
 void start_export() {
-    if (!host_files_access()) {
-        picking = 3;
-        saves_said("Allow “All files access” for ZLAA in the page that opens, then come back: it writes to "
-                   "Download.", false, false);
-        host_request_files_access();
-        return;
-    }
-    export_saves();
+    bool data;
+    save_files(save_folder(), &data);
+    if (!data) { saves_said("No saves yet: save in the game first.", true, false); return; }
+    saves_waiting = 1;
+    saves_said("Choose where to save the .zip.", false, false);
+    host_export_saves(save_folder().c_str());
 }
 
-void export_saves() {
-    std::string from = save_folder();
-    bool data;
-    std::vector<std::string> files = save_files(from, &data);
-    if (!data) { saves_said("No saves yet: save in the game first.", true, false); return; }
-    std::string to = export_root() + "/saves-" + time_stamp();
-    if (!copy_saves(from, to, files)) { saves_said("Couldn't write to " + shown_path(to) + ".", true, false); return; }
-    saves_said("Exported to " + shown_folder(to) + ".", false, false);
-}
+std::string import_folder() { return app_folder() + "/save-import"; }
 
 void start_import() {
-    pick_saves = 1;
-    if (!host_files_access()) {
-        picking = 1;
-        saves_said("Allow “All files access” for ZLAA in the page that opens, then come back: it reads the "
-                   "folder you choose.", false, true);
-        host_request_files_access();
-        return;
-    }
-    picking = 2;
-    saves_said("Choose the folder with the saves (savedata0.bin...).", false, true);
-    host_pick_folder();
+    if (const char *test = getenv("LAA_TEST_PICK")) { import_saves(test); return; }
+    saves_waiting = 2;
+    saves_said("Choose a .zip from Export Saves, or the save files (savedata0.bin...).", false, true);
+    host_import_saves(import_folder().c_str());
 }
 
-/* Folders up to 3 levels into dir with savedataN.bin in them */
-void find_saves(const std::string &dir, int depth, std::vector<std::string> &out) {
-    bool data;
-    save_files(dir, &data);
-    if (data) { out.push_back(dir); return; }
-    if (depth == 0) return;
-    if (DIR *d = opendir(dir.c_str())) {
-        while (struct dirent *e = readdir(d))
-            if (e->d_name[0] != '.' && is_dir(dir + "/" + e->d_name)) find_saves(dir + "/" + e->d_name, depth - 1, out);
-        closedir(d);
-    }
+void poll_saves() {
+    char r[600];
+    if (!saves_waiting || !host_saves_result(r, sizeof r)) return;
+    bool import = saves_waiting == 2;
+    saves_waiting = 0;
+    std::string a = r, what = a.substr(0, a.find('\t')), rest = a.find('\t') == std::string::npos ? "" : a.substr(a.find('\t') + 1);
+    if (a.empty()) saves_said("", false, import);                    /* (cancelled) */
+    else if (what == "error") saves_said(rest, true, import);
+    else if (!import) saves_said("Exported to " + rest + ".", false, false);
+    else import_saves(import_folder());
+    if (import) remove_tree(import_folder());                        /* (the work folder, whatever happened) */
 }
 
 /* Link's Awakening's save files: savedataN.bin of 16-256 KB that start with a small version number (14) */
@@ -987,46 +955,47 @@ bool looks_like_save(const std::string &path) {
     return ok;
 }
 
-void import_saves(const std::string &picked) {
-    std::vector<std::string> found;
-    find_saves(picked, 3, found);
-    if (found.empty()) { saves_said("No saves there: the folder needs savedata0.bin (or savedata1.bin...).", true, true); return; }
-    if (found.size() > 1) {
-        saves_said("That folder holds " + std::to_string(found.size()) + " saves: choose one of their folders.", true, true);
-        return;
+void keep_newest_backups(const std::string &dir, size_t keep) {
+    std::vector<std::string> names;
+    if (DIR *d = opendir(dir.c_str())) {
+        while (struct dirent *e = readdir(d)) if (e->d_name[0] != '.') names.push_back(e->d_name);
+        closedir(d);
     }
-    std::string from = found[0], to = save_folder();
-    std::vector<std::string> files = save_files(from, NULL);
+    std::sort(names.begin(), names.end());               /* (named by time) */
+    for (size_t i = 0; i + keep < names.size(); i++) remove_tree(dir + "/" + names[i]);
+}
+
+void import_saves(const std::string &from) {
+    bool data;
+    std::vector<std::string> files = save_files(from, &data);
+    std::string to = save_folder();
+    if (!data) { saves_said("No save files there (savedata0.bin...).", true, true); return; }
     for (const std::string &f : files)
         if (numbered(f.c_str(), "savedata") && !looks_like_save(from + "/" + f)) {
-            saves_said(f + " in " + shown_path(from) + " isn't a Link's Awakening save. Nothing was changed.", true, true);
+            saves_said(f + " isn't a Link's Awakening save. Nothing was changed.", true, true);
             return;
         }
     if (to.empty() || from == to) { saves_said("Those are the saves in use already.", true, true); return; }
-    bool data;
-    std::vector<std::string> old = save_files(to, &data);
+    std::vector<std::string> old = save_files(to, NULL);
     std::string backup;
-    if (!old.empty()) {                                  /* the saves there were, first */
-        backup = export_root() + "/saves-before-import-" + time_stamp();
-        if (!copy_saves(to, backup, old)) {
-            saves_said("Couldn't copy your saves to " + shown_path(backup) + " first. Nothing was changed.", true, true);
-            return;
-        }
+    if (!old.empty()) {                                  /* (the saves there were, first: in the app's folder) */
+        backup = app_folder() + "/save-backups/" + time_stamp();
+        if (!copy_saves(to, backup, old)) { saves_said("Couldn't keep a copy of your saves first. Nothing was changed.", true, true); return; }
+        keep_newest_backups(app_folder() + "/save-backups", 5);
     }
     for (const std::string &f : old) unlink((to + "/" + f).c_str());
     if (!copy_saves(from, to, files)) {
         for (const std::string &f : save_files(to, NULL)) unlink((to + "/" + f).c_str());
         bool back = backup.empty() || copy_saves(backup, to, old);
-        saves_said(std::string("Couldn't copy the saves in. ") + (back ? "Your saves are as they were."
-                   : "Your saves from before are in " + shown_folder(backup) + "."), true, true);
+        saves_said(back ? "Couldn't copy the saves in. Your saves are as they were."
+                        : "Couldn't copy the saves in. Your saves from before are in save-backups.", true, true);
         return;
     }
     /* fs.c's copy of the last committed state (put back after a crash while saving) would be the old saves: it is
      * made again from these when the game starts */
     for (const char *suffix : { ".committed", ".committing", ".committed-old" }) remove_tree(to + suffix);
     unlink((to + ".dirty").c_str());
-    saves_said("Imported from " + shown_path(from) + "." +
-               (backup.empty() ? "" : " Your saves from before are in " + shown_folder(backup) + "."), false, true);
+    saves_said(std::string("Imported.") + (backup.empty() ? "" : " Your saves from before are kept in the app's folder, in save-backups."), false, true);
 }
 
 std::vector<std::string> unneeded_files() {
@@ -1404,7 +1373,7 @@ extern "C" int ui_frame(void) {
         remap_focus("remap-" + std::to_string(t));
     }
     const char *shot = run_script();
-    if (showing == 1) { poll_picking(); update_build(); poll_update_check(); }
+    if (showing == 1) { poll_picking(); poll_saves(); update_build(); poll_update_check(); }
     if (update_doc->IsVisible()) refresh_update();
     for (int a = UI_UP; a <= UI_RIGHT; a++)              /* held directions repeat */
         if (held_since[a] && now >= repeat_at[a]) { repeat_at[a] = now + 90000000ull; act(a); }

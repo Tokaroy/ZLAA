@@ -4,9 +4,11 @@ import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -24,7 +26,13 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * ZLAAActivity - SDL's activity, plus what the start screen needs from Android to find the player's game files
@@ -34,7 +42,7 @@ import java.util.ArrayList;
  */
 public class ZLAAActivity extends SDLActivity {
     private static final String TAG = "ZLAA";
-    private static final int PICK_FOLDER = 0x4C41;
+    private static final int PICK_FOLDER = 0x4C41, EXPORT_SAVES = 0x4C42, IMPORT_SAVES = 0x4C43;
     private static final String LATEST_RELEASE_API = "https://api.github.com/repos/timbo722/ZLAA/releases/latest";
 
     /** The folder chosen: a file path; "" when the picker was cancelled or the folder can't be read as a path;
@@ -113,6 +121,125 @@ public class ZLAAActivity extends SDLActivity {
                 Log.e(TAG, "share log", e);
             }
         });
+    }
+
+    /* ---- Export Saves / Import Saves (Settings > Interface): through Android's own dialogs, as emulators do: the
+     * player chooses where the export goes (a .zip) and what to import (a .zip, or the save files themselves). The
+     * native side (runtime/ui/ui.cpp) polls takeSavesResult(): null while waiting, "" cancelled, "ok\t<name>",
+     * "error\t<message>". No "All files access" needed. ---- */
+    private static volatile String savesResult, savesDir;
+
+    /** Export: Android's save dialog, then the save files of dir into the chosen .zip */
+    public static void exportSaves(String dir) {
+        savesResult = null;
+        savesDir = dir;
+        mSingleton.runOnUiThread(() -> {
+            try {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("application/zip");
+                i.putExtra(Intent.EXTRA_TITLE, "ZLAA-saves-" + new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()) + ".zip");
+                mSingleton.startActivityForResult(i, EXPORT_SAVES);
+            } catch (Exception e) {
+                Log.e(TAG, "no save dialog", e);
+                savesResult = "error\tThis device has no save dialog.";
+            }
+        });
+    }
+
+    /** Import: Android's file picker (a .zip, or several files), unpacked / copied into dir (emptied first) */
+    public static void importSaves(String dir) {
+        savesResult = null;
+        savesDir = dir;
+        mSingleton.runOnUiThread(() -> {
+            try {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                mSingleton.startActivityForResult(i, IMPORT_SAVES);
+            } catch (Exception e) {
+                Log.e(TAG, "no file picker", e);
+                savesResult = "error\tThis device has no file picker.";
+            }
+        });
+    }
+
+    public static String takeSavesResult() {
+        String r = savesResult;
+        savesResult = null;
+        return r;
+    }
+
+    static boolean isSaveFile(String name) {
+        return name.matches("(savedata|screenshot)[0-9]+\\.bin");
+    }
+
+    private static String displayName(Uri uri) {
+        try (Cursor c = mSingleton.getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+        } catch (Exception e) {
+            Log.e(TAG, "name of " + uri, e);
+        }
+        String last = uri.getLastPathSegment();
+        return last == null ? "" : last.substring(last.lastIndexOf('/') + 1);
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws java.io.IOException {
+        byte[] buf = new byte[65536];
+        for (int n; (n = in.read(buf)) > 0;) out.write(buf, 0, n);
+    }
+
+    private static void writeExport(Uri uri) {
+        try (OutputStream os = mSingleton.getContentResolver().openOutputStream(uri, "wt");
+             ZipOutputStream zip = new ZipOutputStream(os)) {
+            File[] files = new File(savesDir).listFiles();
+            int n = 0;
+            for (File f : files == null ? new File[0] : files) {
+                if (!f.isFile() || !isSaveFile(f.getName())) continue;
+                zip.putNextEntry(new ZipEntry(f.getName()));
+                try (InputStream in = new FileInputStream(f)) { copy(in, zip); }
+                zip.closeEntry();
+                n++;
+            }
+            savesResult = n > 0 ? "ok\t" + displayName(uri) : "error\tNo saves to export.";
+        } catch (Exception e) {
+            Log.e(TAG, "export", e);
+            savesResult = "error\tCouldn't write the file: " + e.getMessage();
+        }
+    }
+
+    /** The picked files into savesDir: a .zip's save files (from any folder in it), or the files themselves */
+    private static void readImport(ArrayList<Uri> uris) {
+        try {
+            File dir = new File(savesDir);
+            File[] old = dir.listFiles();
+            for (File f : old == null ? new File[0] : old) f.delete();
+            dir.mkdirs();
+            int n = 0;
+            for (Uri uri : uris) {
+                String name = displayName(uri);
+                try (InputStream in = mSingleton.getContentResolver().openInputStream(uri)) {
+                    if (name.toLowerCase(Locale.US).endsWith(".zip")) {
+                        ZipInputStream zip = new ZipInputStream(in);
+                        for (ZipEntry e; (e = zip.getNextEntry()) != null;) {
+                            String base = e.getName().substring(e.getName().lastIndexOf('/') + 1);
+                            if (e.isDirectory() || !isSaveFile(base)) continue;
+                            try (OutputStream out = new FileOutputStream(new File(dir, base))) { copy(zip, out); }
+                            n++;
+                        }
+                    } else if (isSaveFile(name)) {
+                        try (OutputStream out = new FileOutputStream(new File(dir, name))) { copy(in, out); }
+                        n++;
+                    }
+                }
+            }
+            savesResult = n > 0 ? "ok\t" + (uris.size() == 1 ? displayName(uris.get(0)) : uris.size() + " files")
+                                : "error\tNo save files there: choose a .zip from Export Saves, or the save files (savedata0.bin...).";
+        } catch (Exception e) {
+            Log.e(TAG, "import", e);
+            savesResult = "error\tCouldn't read it: " + e.getMessage();
+        }
     }
 
     /* ---- updates: GitHub's latest release (the start screen's badge), downloaded and installed in the app ---- */
@@ -316,6 +443,17 @@ public class ZLAAActivity extends SDLActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == EXPORT_SAVES || requestCode == IMPORT_SAVES) {   /* (the copying off the UI thread) */
+            if (resultCode != RESULT_OK || data == null) { savesResult = ""; return; }
+            ArrayList<Uri> uris = new ArrayList<>();
+            if (data.getClipData() != null)
+                for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
+            else if (data.getData() != null) uris.add(data.getData());
+            if (uris.isEmpty()) { savesResult = ""; return; }
+            if (requestCode == EXPORT_SAVES) new Thread(() -> writeExport(uris.get(0))).start();
+            else new Thread(() -> readImport(uris)).start();
+            return;
+        }
         if (requestCode != PICK_FOLDER) {
             super.onActivityResult(requestCode, resultCode, data);
             return;

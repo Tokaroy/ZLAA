@@ -23,8 +23,7 @@ Linux/SteamOS
 Putting it on your phone
 ------------------------
 Copy libgame-<build id>.so to your phone, into ONE of:
-- the Download folder (ZLAA needs "All files access" for this, it asks for it when you choose your game files),
-- the folder that holds your game files' exefs and romfs folders,
+- the folder that holds your game files' exefs and romfs folders (beside them),
 - Android/data/io.github.zlaa/files/game
 
 Then start ZLAA. The start screen shows Ready, and ZLAA copies the file to its own storage, so you can now delete the copy.

@@ -48,6 +48,9 @@ void host_request_files_access(void);
 void host_pick_folder(void);
 int host_picked_folder(char *out, size_t size);
 void host_share_log(void);                /* Android: the share sheet with log.txt and log.prev.txt */
+void host_export_saves(const char *dir);  /* Android: the save dialog, then dir's save files into the chosen .zip */
+void host_import_saves(const char *dir);  /* Android: the file picker; the chosen .zip / save files into dir */
+int host_saves_result(char *out, size_t size);   /* 0 = no answer yet; "" cancelled, "ok\t<name>", "error\t<why>" */
 
 /* Button Remapping (Settings > Input): the menu asks for a controller button; main.c hands it the next one pressed
  * (a source: an SDL gamepad button, or 100 / 101 for the left / right trigger) */

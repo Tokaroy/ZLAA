@@ -533,11 +533,11 @@ static void android_setup(const char **exefs, const char **romfs) {
     snprintf(path, sizeof path, "%s/cache/pipelines.bin", base);   /* (where it was before: read once) */
     setenv("LAA_CACHE_FALLBACK", path, 0);
     /* the game library: opened from internal storage (the shared folder can't hold code that runs);
-     * one built on a PC is copied there first from <app folder>/game, the Download folder (with All files access)
-     * or the folder holding the game files (game_lib.c) */
+     * one built on a PC is copied there first from <app folder>/game or the folder holding the game files
+     * (game_lib.c; not from Download since 2026-11-30: the player didn't want ZLAA's files there) */
     snprintf(path, sizeof path, "%s/game", internal ? internal : base);
     setenv("LAA_GAME_DIR", path, 0);
-    snprintf(path, sizeof path, "%s/game:/storage/emulated/0/Download", base);
+    snprintf(path, sizeof path, "%s/game", base);
     setenv("LAA_GAME_IMPORT", path, 0);
     /* the dump: files/exefs + files/romfs, or LAA_EXEFS / LAA_ROMFS (another version next to it) */
     const char *e = getenv("LAA_EXEFS"), *r = getenv("LAA_ROMFS");
@@ -584,6 +584,22 @@ int host_files_access(void) {
 void host_request_files_access(void) { call_activity("requestFilesAccess", "()V", NULL, NULL); }
 void host_pick_folder(void) { if (!getenv("LAA_TEST_PICK")) call_activity("pickFolder", "()V", NULL, NULL); }
 void host_share_log(void) { call_activity("shareLogs", "()V", NULL, NULL); }
+/* Export / Import Saves: ZLAAActivity's dialogs (a string argument: the folder) */
+static void call_activity_str(const char *name, const char *arg) {
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject activity = (jobject)SDL_GetAndroidActivity();
+    if (!env || !activity) return;
+    jclass c = (*env)->GetObjectClass(env, activity);
+    jmethodID m = (*env)->GetStaticMethodID(env, c, name, "(Ljava/lang/String;)V");
+    jstring s = (*env)->NewStringUTF(env, arg);
+    if (m && s) (*env)->CallStaticVoidMethod(env, c, m, s);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (s) (*env)->DeleteLocalRef(env, s);
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, activity);
+}
+void host_export_saves(const char *dir) { call_activity_str("exportSaves", dir); }
+void host_import_saves(const char *dir) { call_activity_str("importSaves", dir); }
 
 /* the game code, built on the device (builder.c) */
 _Static_assert(BUILD_FAILED == UI_BUILD_FAILED && BUILD_COMPILING == UI_BUILD_COMPILING, "builder.h and ui.h agree");
@@ -617,6 +633,9 @@ static int take_string(const char *method, char *out, size_t size) {
     (*env)->DeleteLocalRef(env, s);
     return 1;
 }
+
+static int take_string(const char *method, char *out, size_t size);
+int host_saves_result(char *out, size_t size) { return take_string("takeSavesResult", out, size); }
 
 int host_picked_folder(char *out, size_t size) {
     if (getenv("LAA_TEST_PICK")) { snprintf(out, size, "%s", getenv("LAA_TEST_PICK")); return 1; }   /* (tests: no picker) */
@@ -660,6 +679,9 @@ static void folder_chosen(void *userdata, const char *const *files, int filter) 
 
 int host_files_access(void) { return 1; }
 void host_share_log(void) {}                   /* (the desktop's log is the terminal) */
+void host_export_saves(const char *dir) { (void)dir; }   /* (the desktop: the rows aren't there) */
+void host_import_saves(const char *dir) { (void)dir; }
+int host_saves_result(char *out, size_t size) { (void)out; (void)size; return 0; }
 void host_request_files_access(void) {}
 int host_build_start(const char *exefs, int speed) { (void)exefs; (void)speed; return -1; }   /* (the desktop: CMake) */
 int host_build_progress(double *fraction, char *detail, size_t size, double *elapsed, int *cooling) {

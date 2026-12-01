@@ -7,7 +7,7 @@ What Build Game does on the phone (host/builder.c), on a PC instead, where it ta
   1. translate: recompiler/recomp.py turns the dump's ARM64 code (exefs) into ~290 C files (~700 MB)
   2. compile them with zig cc for the phone (aarch64), as many at a time as the PC has cores (and memory for)
   3. link them with zig's ld.lld into libgame-<main build id>.so
-The result is copied to the phone (the Download folder, the folder with the game files, or ZLAA's own folder
+The result is copied to the phone (the folder with the game files, beside exefs and romfs, or ZLAA's own folder
 Android/data/io.github.zlaa/files/game); ZLAA takes it from there at its next start. --push does it by adb.
 
 It runs from the ZLAA Builder package (python/, zig/ and builder/ beside each other: tools/pc/make_package.py) or
@@ -394,9 +394,9 @@ def main():
         say("Done. Start ZLAA: it takes the game code from there.")
         return
     say("\nAll done! Now:\n"
-        "  1. Copy %s to your phone's Download folder.\n"
+        "  1. Copy %s to your phone, into the folder with your game files (beside exefs and romfs).\n"
         "  2. Start ZLAA. The start screen shows Ready: press Play.\n"
-        "ZLAA copies the file to its own storage, so you can delete it from Download afterwards."
+        "ZLAA copies the file to its own storage, so you can delete that copy afterwards."
         % os.path.basename(lib))
     if WINDOWS:                                      # (the file shown in Explorer, ready to copy)
         subprocess.run(["explorer", "/select,", lib])
