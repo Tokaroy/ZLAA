@@ -23,10 +23,12 @@ $W logcat -c
 TIS=/sys/devices/system/cpu/cpu7/cpufreq/stats/time_in_state   # (the prime core's time per clock: the governor
 tis_a=$($W shell cat $TIS | tr -d "\r")                #  varies it between sessions, and ms per frame with it)
 $W shell am start -n io.github.zlaa/.ZLAAActivity > /dev/null
-# until frame UNTIL, the app dies, or MAXSEC (default 6 minutes) pass; the app's log.txt has everything (logcat drops lines)
+until=$(( (${UNTIL:-3600} + 299) / 300 * 300 ))
+# until frame UNTIL (rounded up to a multiple of 300: "frame N presented" is logged every 300), the app dies, or
+# MAXSEC (default 6 minutes) pass; the app's log.txt has everything (logcat drops lines)
 for i in $(seq $(( ${MAXSEC:-360} / 5 ))); do
   sleep 5
-  [ "$($W shell "grep -c 'frame ${UNTIL:-3600} presented' $A/log.txt" | tr -d "\r")" = "1" ] && break
+  [ "$($W shell "grep -c 'frame $until presented' $A/log.txt" | tr -d "\r")" = "1" ] && break
   [ "$($W shell "grep -c 'host backtrace' $A/log.txt" | tr -d "\r")" != "0" ] && { echo CRASHED; break; }
   [ -z "$($W shell pidof io.github.zlaa | tr -d "\r")" ] && { echo "APP EXITED"; break; }
 done
