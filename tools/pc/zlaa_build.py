@@ -30,11 +30,12 @@ VERSIONS = {"AE16F71E002AF8CB": "1.0.0", "909E904AF78AC1B8": "1.0.1 / 1.1.0"}   
 APP_DIR = "/sdcard/Android/data/io.github.zlaa/files"
 
 # the compiler's options for the game's code: as host/builder.c and CMakeLists.txt (wrapping integers, no fused
-# multiply-adds: as the Switch computes; no vectorizing or instruction scheduling: ~20% faster to build, as fast)
+# multiply-adds: as the Switch computes; no vectorizing or instruction scheduling: ~20% faster to build, as fast;
+# GlobalISel, LLVM's other instruction selector, where it can (the rest falls back): ~8% faster, as fast)
 CFLAGS = ["-target", "aarch64-linux-musl", "-mcpu=generic+v8_2a", "-O2", "-g0", "-fPIC", "-fwrapv",
           "-ffp-contract=off", "-fno-math-errno", "-w", "-fvisibility=hidden", "-fno-vectorize", "-fno-slp-vectorize",
           "-mllvm", "-enable-misched=false", "-mllvm", "-enable-post-misched=false", "-fdata-sections",
-          "-ffunction-sections", "-funwind-tables"]
+          "-ffunction-sections", "-funwind-tables", "-mllvm", "-global-isel", "-mllvm", "-global-isel-abort=0"]
 JOB_MEMORY = 0.75e9            # a compile needs up to ~0.5 GB (the biggest files): room for that and the rest
 
 
@@ -211,7 +212,7 @@ def stop_all():
                 pass
 
 
-def translate(exefs, gen, stamp, logs):
+def translate(exefs, gen, stamp, logs, jobs):
     marker = os.path.join(gen, ".complete")
     if os.path.isfile(marker) and open(marker).read() == stamp:
         say("1/3 Translating: done before")
@@ -221,7 +222,7 @@ def translate(exefs, gen, stamp, logs):
     os.makedirs(gen)
     line, t0 = Line(), time.time()
     cmd = [sys.executable, os.path.join(SOURCES["recompiler"], "recomp.py"), exefs, "-o", gen, "--no-comments",
-           "--progress"]
+           "--progress", "--jobs", str(min(jobs, 8))]   # (worker processes, ~0.4 GB each; one on Windows: no fork)
     with open(os.path.join(logs, "translate.log"), "w") as log:
         p = spawn(cmd, log, None, stdout=subprocess.PIPE, text=True)
         for text in p.stdout:
@@ -378,7 +379,7 @@ def main():
 
     t0 = time.time()
     try:
-        translate(exefs, gen, stamp, logs)
+        translate(exefs, gen, stamp, logs, jobs)
         objects = compile_all(zig, gen, obj, stamp, jobs, env, logs)
         lib = os.path.join(out, "libgame-%s.so" % game_id)
         link(zig, objects, work, lib, game_id, env, logs)

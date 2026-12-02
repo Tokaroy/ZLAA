@@ -293,11 +293,11 @@ static int speed = BUILD_BALANCED;
  * What is still to go: translating, from the translator's own progress (until then a typical 11 min); compiling,
  * from the rate it goes at (MB of C done per second, the pauses included; until it has been going a while,
  * blended with a typical rate for the chosen speed, measured on the AYN Thor). ---- */
-#define TYPICAL_TRANSLATE_S 660.0
+#define TYPICAL_TRANSLATE_S 220.0
 #define TYPICAL_C_MB 680.0
-/* (Thor, 2026-11-07: Balanced compiled 680 MB in ~42 min; Cool took 94 min before the lane loops were written out,
- * which saved 22%: ~73 min now; Fast not yet measured) */
-static const double typical_s_per_mb[] = { 6.5, 3.7, 2.8 };   /* cool, balanced, fast */
+/* (Thor, 2026-12-02: Balanced translated in ~3.5 min with 2 workers and compiled 680 MB in ~26 min, 29.5 min in all
+ * (was ~55: 2026-11-07, 42 min compiling); Cool and Fast scaled from their earlier ratios, not measured again) */
+static const double typical_s_per_mb[] = { 4.0, 2.3, 1.75 };  /* cool, balanced, fast */
 static double build_t0;
 
 static double typical_total(void) { return TYPICAL_TRANSLATE_S + TYPICAL_C_MB * typical_s_per_mb[speed]; }
@@ -357,7 +357,9 @@ static int translate(const char *gen) {
     char python[4400], table[4400];                  /* (its full path: with a bare name, Python inside an app */
     snprintf(python, sizeof python, "%s/libpylaunch.so", lib_dir);   /*  sends its output to logcat instead) */
     snprintf(table, sizeof table, "%s/functable.c", gen);
-    char *argv[] = { python, script, input, "-o", (char *)gen, "--no-comments", "--progress", NULL };
+    char jobs[8];                                    /* (worker processes: as many as the speed lets compile at once) */
+    snprintf(jobs, sizeof jobs, "%d", speeds[speed].jobs);
+    char *argv[] = { python, script, input, "-o", (char *)gen, "--no-comments", "--progress", "--jobs", jobs, NULL };
     int out = -1;
     pid_t pid = run("libpylaunch.so", argv, log, &out);
     if (pid < 0) return fail("couldn't start the translator", NULL);
@@ -478,6 +480,7 @@ static int compile_all(const char *gen, const char *obj) {
                              "-fwrapv", "-ffp-contract=off", "-fno-math-errno", "-w", "-fvisibility=hidden",
                              "-fno-vectorize", "-fno-slp-vectorize", "-mllvm", "-enable-misched=false", "-mllvm",
                              "-enable-post-misched=false",          /* (as CMakeLists.txt: ~20% faster, as fast) */
+                             "-mllvm", "-global-isel", "-mllvm", "-global-isel-abort=0",   /* (GlobalISel: -8%, as fast) */
                              "-fdata-sections", "-ffunction-sections", "-funwind-tables", abi, inc_gen, inc_rt,
                              "-c", src, "-o", out, NULL };
             pid_t pid = run("libzig.so", argv, log, NULL);
