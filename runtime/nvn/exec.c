@@ -52,7 +52,7 @@ static double now_ms(void);
 static void run_list(uint64_t at, int depth) {
     if (depth > 8) { fprintf(stderr, "nvn: command lists call each other too deeply\n"); return; }
     for (;;) {
-        Cmd *r = gptr(at);
+        Cmd *r = nvn_cmd_at(at);
         if (r->op >= CMD_COUNT || r->size < sizeof(Cmd)) {
             fprintf(stderr, "nvn: bad command record at %#" PRIx64 " (op %u size %u)\n", at, r->op, r->size);
             return;
@@ -131,7 +131,7 @@ static void run_list(uint64_t at, int depth) {
 #endif
             break;
         }
-        at += r->size;
+        at += nvn_cmd_guest_size(r->size);
     }
 }
 

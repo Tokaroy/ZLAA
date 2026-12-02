@@ -238,6 +238,9 @@ typedef struct { uint32_t stride, divisor; } VertexStreamState;
 static inline MemoryPool *pool_of(uint64_t guest) { return gptr(guest); }
 /* The memory pool containing a GPU (= guest) address: 1 and its storage/size, or 0 */
 int nvn_pool_find(uint64_t address, uint64_t *storage, uint64_t *size);
+/* cmdbuf.c: our command records, kept beside the game's command memory (see there) */
+uint32_t nvn_cmd_guest_size(uint32_t size);
+void nvn_cmd_pool_gone(uint64_t storage);
 static inline uint64_t pool_address(uint64_t pool, uint64_t offset) {
     return pool ? pool_of(pool)->storage + offset : 0;
 }
@@ -328,6 +331,7 @@ typedef struct {
     float    f[4];                  /* ...and its float arguments */
     uint8_t  extra[];               /* data copied from pointers the game passed */
 } Cmd;
+Cmd *nvn_cmd_at(uint64_t guest);   /* (cmdbuf.c) the record at a command handle / guest address */
 
 /* An image in a command (render target, copy source/destination): copied when recorded, since
  * the game may reuse its view and region structs right after the call. */

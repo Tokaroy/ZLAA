@@ -8,12 +8,74 @@
  * callback, which hands us a new chunk, and a JUMP record links the two.
  *
  * A command handle is simply the guest address of the list's first Cmd.
+ *
+ * Our records are bigger than the real driver's commands (88 bytes and up; a real one is 8-40 bytes of GPU words),
+ * so they don't go into the game's memory itself but into a shadow of its memory pool, SHADOW times as big (reserved,
+ * touched only where used): the record for guest address g is at shadow + (g - pool) * SHADOW, and each record takes
+ * only its size / SHADOW of the game's memory. The game sized its command memory for the real driver: with full-size
+ * records a scene with more draws (a mod's model with more parts) ran out where the game has no handler (crash).
  */
 #include "nvn.h"
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 
-#define JUMP_SIZE ((uint32_t)sizeof(Cmd))   /* always keep room to chain to the next chunk */
+#define SHADOW 8
+
+/* The game's memory a record of `size` bytes takes (a multiple of 8) */
+uint32_t nvn_cmd_guest_size(uint32_t size) { return ((size + SHADOW - 1) / SHADOW + 7) & ~7u; }
+
+#define JUMP_SIZE nvn_cmd_guest_size((uint32_t)sizeof(Cmd))   /* always keep room to chain to the next chunk */
+
+static struct { uint64_t storage, size; uint8_t *host; } shadows[256];
+static int nshadows;
+static pthread_mutex_t shadows_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic unsigned shadows_gone;                   /* +1 whenever a shadow goes: the threads' last hits are stale */
+static _Thread_local struct { uint64_t storage, size; uint8_t *host; unsigned gone; } last;   /* (no lock when it fits) */
+
+/* Our record at guest address `at` (in a pool's command memory); its shadow made the first time */
+Cmd *nvn_cmd_at(uint64_t at) {
+    if (last.host && at - last.storage < last.size && last.gone == shadows_gone)
+        return (Cmd *)(last.host + (at - last.storage) * SHADOW);
+    pthread_mutex_lock(&shadows_lock);
+    unsigned gone = shadows_gone;
+    uint8_t *r = NULL;
+    for (int i = 0; i < nshadows && !r; i++)
+        if (at - shadows[i].storage < shadows[i].size) {
+            r = shadows[i].host + (at - shadows[i].storage) * SHADOW;
+            last.storage = shadows[i].storage; last.size = shadows[i].size; last.host = shadows[i].host; last.gone = gone;
+        }
+    uint64_t storage, size;
+    if (!r && nshadows < 256 && nvn_pool_find(at, &storage, &size)) {
+        void *host = mmap(NULL, size * SHADOW, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (host != MAP_FAILED) {
+            shadows[nshadows].storage = storage;
+            shadows[nshadows].size = size;
+            shadows[nshadows++].host = host;
+            r = (uint8_t *)host + (at - storage) * SHADOW;
+            printf("nvn: command records for pool %#llx: %llu MB reserved (touched only where used)\n",
+                   (unsigned long long)storage, (unsigned long long)(size * SHADOW >> 20));
+        }
+    }
+    pthread_mutex_unlock(&shadows_lock);
+    if (!r) { fprintf(stderr, "nvn: command memory at %#llx is in no memory pool\n", (unsigned long long)at); abort(); }
+    return (Cmd *)r;
+}
+
+/* A pool went away (nvnMemoryPoolFinalize): its shadow too */
+void nvn_cmd_pool_gone(uint64_t storage) {
+    pthread_mutex_lock(&shadows_lock);
+    for (int i = 0; i < nshadows; i++)
+        if (shadows[i].storage == storage) {
+            shadows_gone++;
+            munmap(shadows[i].host, shadows[i].size * SHADOW);
+            shadows[i] = shadows[--nshadows];
+            break;
+        }
+    pthread_mutex_unlock(&shadows_lock);
+}
 
 static CommandBuffer *cmdbuf(uint64_t guest) { return gptr(guest); }
 
@@ -23,7 +85,7 @@ static void nvnCommandBufferInitialize(CPU *c) {
 }
 
 static Cmd *put(uint64_t at, uint32_t op, uint32_t size) {
-    Cmd *r = gptr(at);
+    Cmd *r = nvn_cmd_at(at);
     memset(r, 0, sizeof *r);
     r->op = op;
     r->size = size;
@@ -34,7 +96,7 @@ static Cmd *put(uint64_t at, uint32_t op, uint32_t size) {
 static void nvnCommandBufferAddCommandMemory(CPU *c) {
     CommandBuffer *cb = cmdbuf(ARG(0));
     uint64_t mem = pool_address(ARG(1), ARG(2));
-    if (cb->recording && cb->mem) put(cb->mem + cb->used, CMD_JUMP, JUMP_SIZE)->a[0] = mem;
+    if (cb->recording && cb->mem) put(cb->mem + cb->used, CMD_JUMP, sizeof(Cmd))->a[0] = mem;
     cb->mem = mem;
     cb->size = ARG(3);
     cb->used = 0;
@@ -59,7 +121,8 @@ static void nvnCommandBufferGetMemoryCallbackData(CPU *c) { RET(cmdbuf(ARG(0))->
  *               size_t minimum size, void *callback data). It runs guest code on this CPU, so
  * it clobbers the argument registers: callers copy their arguments out first (see Args). */
 static Cmd *reserve(CPU *c, CommandBuffer *cb, uint32_t op, uint32_t size) {
-    for (int tries = 0; !cb->mem || cb->used + size + JUMP_SIZE > cb->size; tries++) {
+    uint32_t guest = nvn_cmd_guest_size(size);
+    for (int tries = 0; !cb->mem || cb->used + guest + JUMP_SIZE > cb->size; tries++) {
         if (!cb->callback || tries == 2) {
             fprintf(stderr, "nvn: out of command memory (need %u bytes)\n", size);
             exit(1);
@@ -68,13 +131,13 @@ static Cmd *reserve(CPU *c, CommandBuffer *cb, uint32_t op, uint32_t size) {
         memcpy(saved, c->x, sizeof saved);
         c->x[0] = cb->self;
         c->x[1] = 0;
-        c->x[2] = size + JUMP_SIZE;
+        c->x[2] = guest + JUMP_SIZE;
         c->x[3] = cb->callback_data;
         recomp_call_addr(c, cb->callback);
         memcpy(c->x, saved, sizeof saved);
     }
     Cmd *r = put(cb->mem + cb->used, op, size);
-    cb->used += size;
+    cb->used += guest;
     return r;
 }
 
@@ -82,7 +145,7 @@ static void nvnCommandBufferBeginRecording(CPU *c) {
     CommandBuffer *cb = cmdbuf(ARG(0));
     cb->recording = 1;
     reserve(c, cb, CMD_NOP, sizeof(Cmd));            /* makes sure there is memory; the list starts here */
-    cb->start = cb->mem + cb->used - sizeof(Cmd);
+    cb->start = cb->mem + cb->used - nvn_cmd_guest_size(sizeof(Cmd));
 }
 static void nvnCommandBufferEndRecording(CPU *c) {
     CommandBuffer *cb = cmdbuf(ARG(0));

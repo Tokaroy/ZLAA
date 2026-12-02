@@ -74,6 +74,7 @@ static void nvnMemoryPoolInitialize(CPU *c) {
 static void nvnMemoryPoolFinalize(CPU *c) {
     MemoryPool *p = gptr(ARG(0));
     nvn_pool_changed(p->storage, p->size, 0);
+    nvn_cmd_pool_gone(p->storage);
     pool_unregister(p->storage);
 }
 #define MP ((MemoryPool *)gptr(ARG(0)))
