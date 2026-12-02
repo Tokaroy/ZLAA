@@ -272,7 +272,7 @@ public class ZLAAActivity extends SDLActivity {
     private static void readMod(Uri uri) {
         String name = displayName(uri);
         if (!name.toLowerCase(Locale.US).endsWith(".zip")) {
-            modResult = "error\tThat isn't a .zip file. Mods in .rar or .7z files need unpacking and zipping again first.";
+            modResult = "error\tThat isn't a .zip file.";
             return;
         }
         try (InputStream in = mSingleton.getContentResolver().openInputStream(uri); ZipInputStream zip = new ZipInputStream(in)) {

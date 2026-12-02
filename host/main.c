@@ -966,11 +966,15 @@ int main(int argc, char **argv) {
     mods_scan();
     mods_patch(&img);
     {
-        const char *roots[64];
-        int which[64], taken[64] = { 0 }, replaced[64] = { 0 }, lost[64] = { 0 };
-        int n = mods_romfs_roots(roots, which, 64);
+        const char *roots[65];
+        char merged[4200];
+        int which[65], taken[65] = { 0 }, replaced[65] = { 0 }, lost[65] = { 0 };
+        mods_analyse(romfs);                          /* (where mods change parts of the same file: merged files first) */
+        int first = mods_merge(merged, sizeof merged) > 0;
+        if (first) { roots[0] = merged; which[0] = -1; }
+        int n = first + mods_romfs_roots(roots + first, which + first, 64);
         if (romfs_open_layers(romfs, roots, n, taken, replaced, lost) != 0) return 1;
-        for (int k = 0; k < n; k++) {
+        for (int k = first; k < n; k++) {
             Mod *m = mods_get(which[k]);
             m->replaced = replaced[k]; m->added = taken[k] - replaced[k]; m->lost = lost[k];
         }

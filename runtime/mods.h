@@ -8,8 +8,10 @@
  * for the game's modules: those that change the game's data are written into memory when the game is loaded;
  * those that change code can't work here (the code is translated ahead of time) and are skipped, the whole file.
  *
- * Which mods are on and their order (the first wins when two replace the same file): LAA_MODS = "1:name|0:name|...",
- * kept by the settings (Mods page). Mods not listed are on, after the listed ones, by name.
+ * Which mods are on: LAA_MODS = "1:name|0:name|...", kept by the settings (Mods page), in the order they were turned on:
+ * where two mods change the same thing, the one turned on later wins. Mods not listed are new: on, the latest. Where
+ * mods change different parts of one file (pictures of the HUD's texture file, entries of an archive), the parts are
+ * merged into one file (mod_files.h, mods_merge), so both mods work.
  */
 #ifndef MODS_H
 #define MODS_H
@@ -36,12 +38,20 @@ const char *mods_folder(void);
 int mods_scan(void);              /* (re)reads the folder and LAA_MODS: the number of mods */
 int mods_count(void);
 Mod *mods_get(int i);
-void mods_move(int i, int to);    /* change the order (then mods_order to save it) */
-const char *mods_order(void);     /* LAA_MODS's value for the current order and switches */
-int mods_conflicts(int i, char *other, int size);   /* files mod i shares with an earlier mod that is on: count,
-                                                       `other` = that mod's name */
+void mods_set_on(int i, int on);  /* turned on: it becomes the latest */
+const char *mods_order(void);     /* LAA_MODS's value for the current switches and order */
+int mods_later(int i, int j);     /* mod i was turned on after mod j */
 
-/* The romfs folders of the mods that are on, first wins; then romfs_open's counts go back to them */
+/* What the mods' romfs files change, against the game's files in romfs_dir (cached in <mods>/.cache) */
+void mods_analyse(const char *romfs_dir);
+void mods_describe(int i, char *out, int size);      /* "Link's model, the shield and 2 HUD pictures" */
+int mods_overlap(int i, int j, char *what, int size); /* things both change differently: count, in words */
+int mods_overridden(int i, int *total);              /* its changes a mod turned on later replaces (of total) */
+/* Merged files in <mods>/.merged/romfs (root) for the files mods that are on share: how many (romfs layer first) */
+int mods_merge(char *root, int size);
+const char *mods_same(const char *dir);              /* a mod holding exactly dir's files (paths and sizes), or NULL */
+
+/* The romfs folders of the mods that are on, the last turned on first; then romfs_open's counts go back to them */
 int mods_romfs_roots(const char **roots, int *which, int max);
 
 /* Applies the data patches of the mods that are on to the loaded modules (before rtld runs) */
