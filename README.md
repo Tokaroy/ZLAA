@@ -31,7 +31,7 @@ your romfs ───────────────────────
 ```
 
 > [!NOTE]
-> Made for **Android 11+ handhelds and phones** (arm64, Vulkan 1.3). So far it has only been tested on an **AYN Thor** (Snapdragon 8 Gen 2, Adreno 740). If you try another device, please say how it went.
+> Made for **Android 11+ handhelds and phones** (arm64, Vulkan 1.3). So far I have only tested on an **AYN Thor** (Snapdragon 8 Gen 2, Adreno 740). If you try another device, please say how it went.
 
 ![The start screen](docs/start_screen.jpg)
 
