@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -51,47 +52,74 @@ static void *grow(void *p, int *cap, int need, size_t elem) {
     return p;
 }
 
-static int cmp_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+/* The layers: mods first (the first wins), the game's own folder last */
+static int nlayers;
+static int *layer_taken, *layer_replaced, *layer_lost;   /* per mod layer: files it gave, of them replacing the game's,
+                                                            files of it another layer won */
 
-/* Add the contents of host directory `path` as children of dirs[d] (sorted, so the image
- * is the same every run). */
-static int scan(int d, const char *path) {
-    DIR *h = opendir(path);
-    if (!h) { perror(path); return -1; }
-    char **names = NULL;
-    int n = 0, cap = 0;
-    struct dirent *e;
-    while ((e = readdir(h)) != NULL) {
-        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-        names = grow(names, &cap, n + 1, sizeof *names);
-        names[n++] = strdup(e->d_name);
+typedef struct { char *name, *full; int layer, dir; uint64_t size; } Child;
+
+static int cmp_child(const void *a, const void *b) {
+    const Child *x = a, *y = b;
+    int c = strcasecmp(x->name, y->name);         /* (mods made on Windows may differ in case: still the same file) */
+    return c ? c : x->layer - y->layer;
+}
+
+/* Add the contents of host directories paths[0..n) (the same folder in each layer, layers[k] = its layer) as children
+ * of dirs[d], sorted, so the image is the same every run */
+static int scan(int d, char **paths, const int *layers, int n) {
+    Child *kids = NULL;
+    int nk = 0, cap = 0;
+    for (int l = 0; l < n; l++) {
+        DIR *h = opendir(paths[l]);
+        if (!h) { perror(paths[l]); if (layers[l] == nlayers - 1) return -1; continue; }
+        struct dirent *e;
+        while ((e = readdir(h)) != NULL) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+            kids = grow(kids, &cap, nk + 1, sizeof *kids);
+            char *full = malloc(strlen(paths[l]) + strlen(e->d_name) + 2);
+            sprintf(full, "%s/%s", paths[l], e->d_name);
+            struct stat st;
+            if (stat(full, &st) != 0) { perror(full); free(full); continue; }
+            kids[nk++] = (Child){ strdup(e->d_name), full, layers[l], S_ISDIR(st.st_mode), (uint64_t)st.st_size };
+        }
+        closedir(h);
     }
-    closedir(h);
-    qsort(names, (size_t)n, sizeof *names, cmp_name);
+    qsort(kids, (size_t)nk, sizeof *kids, cmp_child);
 
     int last_dir = -1, last_file = -1;
-    for (int k = 0; k < n; k++) {
-        char *full = malloc(strlen(path) + strlen(names[k]) + 2);
-        sprintf(full, "%s/%s", path, names[k]);
-        struct stat st;
-        if (stat(full, &st) != 0) { perror(full); return -1; }
-        if (S_ISDIR(st.st_mode)) {
+    for (int k = 0; k < nk;) {
+        int same = k + 1;                           /* kids[k..same): one name in several layers, the winner first */
+        while (same < nk && strcasecmp(kids[same].name, kids[k].name) == 0) same++;
+        const Child *win = &kids[k];
+        const char *name = win->name;
+        for (int j = k; j < same; j++) if (kids[j].layer == nlayers - 1) name = kids[j].name;   /* (the game's spelling) */
+        if (win->dir) {
+            char *sub[64]; int sub_layers[64], ns = 0;
+            for (int j = k; j < same && ns < 64; j++)
+                if (kids[j].dir) { sub[ns] = kids[j].full; sub_layers[ns++] = kids[j].layer; }
             dirs = grow(dirs, &cap_dirs, ndirs + 1, sizeof *dirs);
             int c = ndirs++;
-            dirs[c] = (Dir){ names[k], d, -1, -1, -1, 0 };
+            dirs[c] = (Dir){ strdup(name), d, -1, -1, -1, 0 };
             if (last_dir < 0) dirs[d].first_dir = c; else dirs[last_dir].next_sibling = c;
             last_dir = c;
-            if (scan(c, full) != 0) return -1;
-            free(full);
+            if (scan(c, sub, sub_layers, ns) != 0) return -1;
         } else {
             files = grow(files, &cap_files, nfiles + 1, sizeof *files);
             int c = nfiles++;
-            files[c] = (File){ names[k], full, d, -1, (uint64_t)st.st_size, 0, 0 };
+            files[c] = (File){ strdup(name), strdup(win->full), d, -1, win->size, 0, 0 };
             if (last_file < 0) dirs[d].first_file = c; else files[last_file].next_sibling = c;
             last_file = c;
+            if (win->layer < nlayers - 1) {
+                layer_taken[win->layer]++;
+                for (int j = k + 1; j < same; j++) if (kids[j].layer == nlayers - 1) layer_replaced[win->layer]++;
+            }
+            for (int j = k + 1; j < same; j++) if (kids[j].layer < nlayers - 1 && !kids[j].dir) layer_lost[kids[j].layer]++;
         }
+        k = same;
     }
-    free(names);
+    for (int k = 0; k < nk; k++) { free(kids[k].name); free(kids[k].full); }
+    free(kids);
     return 0;
 }
 
@@ -116,11 +144,26 @@ static uint32_t align4(uint32_t v) { return (v + 3) & ~3u; }
 static void put32(uint64_t off, uint32_t v) { memcpy(meta + off, &v, 4); }
 static void put64(uint64_t off, uint64_t v) { memcpy(meta + off, &v, 8); }
 
-int romfs_open_dir(const char *host_dir) {
+int romfs_open_dir(const char *host_dir) { return romfs_open_layers(host_dir, NULL, 0, NULL, NULL, NULL); }
+
+int romfs_open_layers(const char *host_dir, const char *const *mods, int nmods, int *taken, int *replaced, int *lost) {
+    char *paths[65];
+    int layers[65];
+    if (nmods > 64) nmods = 64;
+    for (int k = 0; k < nmods; k++) { paths[k] = (char *)mods[k]; layers[k] = k; }
+    paths[nmods] = (char *)host_dir; layers[nmods] = nmods;
+    nlayers = nmods + 1;
+    int scratch[3][65] = { { 0 } };
+    layer_taken = taken ? taken : scratch[0];
+    layer_replaced = replaced ? replaced : scratch[1];
+    layer_lost = lost ? lost : scratch[2];
     dirs = grow(dirs, &cap_dirs, 1, sizeof *dirs);
     dirs[0] = (Dir){ strdup(""), 0, -1, -1, -1, 0 };
     ndirs = 1;
-    if (scan(0, host_dir) != 0) return -1;
+    if (scan(0, paths, layers, nlayers) != 0) return -1;
+    for (int k = 0; k < nmods; k++)
+        printf("romfs: mod %s: %d files (%d replace the game's, %d added), %d lost to an earlier mod\n", mods[k],
+               layer_taken[k], layer_replaced[k], layer_taken[k] - layer_replaced[k], layer_lost[k]);
 
     /* table offsets of every entry */
     uint32_t dir_tab = 0, file_tab = 0;

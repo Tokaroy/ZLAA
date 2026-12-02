@@ -22,6 +22,7 @@
 #include "recomp_runtime.h"
 #include "guest_memory.h"
 #include "nso_loader.h"
+#include "mods.h"
 #include "kernel.h"
 #include "romfs.h"
 #include "hle.h"
@@ -525,6 +526,8 @@ static void android_setup(const char **exefs, const char **romfs) {
     setenv("LAA_SAVE_DIR", path, 0);
     snprintf(path, sizeof path, "%s/fonts", base);
     setenv("LAA_FONT_DIR", path, 0);
+    snprintf(path, sizeof path, "%s/mods", base);
+    setenv("LAA_MODS_DIR", path, 0);
     /* the pipeline cache: in internal storage (a real file system: the shared folder above is
      * FUSE, slow for megabyte writes) */
     const char *internal = SDL_GetAndroidInternalStoragePath();
@@ -600,6 +603,7 @@ static void call_activity_str(const char *name, const char *arg) {
 }
 void host_export_saves(const char *dir) { call_activity_str("exportSaves", dir); }
 void host_import_saves(const char *dir) { call_activity_str("importSaves", dir); }
+void host_add_mod(const char *dir) { call_activity_str("addMod", dir); }
 
 /* the game code, built on the device (builder.c) */
 _Static_assert(BUILD_FAILED == UI_BUILD_FAILED && BUILD_COMPILING == UI_BUILD_COMPILING, "builder.h and ui.h agree");
@@ -636,6 +640,7 @@ static int take_string(const char *method, char *out, size_t size) {
 
 static int take_string(const char *method, char *out, size_t size);
 int host_saves_result(char *out, size_t size) { return take_string("takeSavesResult", out, size); }
+int host_mod_result(char *out, size_t size) { return take_string("takeModResult", out, size); }
 
 int host_picked_folder(char *out, size_t size) {
     if (getenv("LAA_TEST_PICK")) { snprintf(out, size, "%s", getenv("LAA_TEST_PICK")); return 1; }   /* (tests: no picker) */
@@ -682,6 +687,8 @@ void host_share_log(void) {}                   /* (the desktop's log is the term
 void host_export_saves(const char *dir) { (void)dir; }   /* (the desktop: the rows aren't there) */
 void host_import_saves(const char *dir) { (void)dir; }
 int host_saves_result(char *out, size_t size) { (void)out; (void)size; return 0; }
+void host_add_mod(const char *dir) { (void)dir; }
+int host_mod_result(char *out, size_t size) { (void)out; (void)size; return 0; }
 void host_request_files_access(void) {}
 int host_build_start(const char *exefs, int speed) { (void)exefs; (void)speed; return -1; }   /* (the desktop: CMake) */
 int host_build_progress(double *fraction, char *detail, size_t size, double *elapsed, int *cooling) {
@@ -955,7 +962,21 @@ int main(int argc, char **argv) {
 
     if (dump) return dump_image(&img, dump) != 0;
 
-    if (romfs_open_dir(romfs) != 0) return 1;
+    /* the player's mods (mods.h): data patches into the loaded modules, romfs folders over the game's */
+    mods_scan();
+    mods_patch(&img);
+    {
+        const char *roots[64];
+        int which[64], taken[64] = { 0 }, replaced[64] = { 0 }, lost[64] = { 0 };
+        int n = mods_romfs_roots(roots, which, 64);
+        if (romfs_open_layers(romfs, roots, n, taken, replaced, lost) != 0) return 1;
+        for (int k = 0; k < n; k++) {
+            Mod *m = mods_get(which[k]);
+            m->replaced = replaced[k]; m->added = taken[k] - replaced[k]; m->lost = lost[k];
+        }
+        for (int i = 0; i < mods_count(); i++)
+            printf("mods: %s %s\n", mods_get(i)->on ? "on: " : "off:", mods_get(i)->name);
+    }
     if (kernel_init(exefs, &img) != 0) return 1;
     hle_init(&kproc.image);
     nvn_init();

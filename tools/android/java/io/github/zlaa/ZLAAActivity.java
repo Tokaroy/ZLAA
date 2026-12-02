@@ -42,7 +42,7 @@ import java.util.zip.ZipOutputStream;
  */
 public class ZLAAActivity extends SDLActivity {
     private static final String TAG = "ZLAA";
-    private static final int PICK_FOLDER = 0x4C41, EXPORT_SAVES = 0x4C42, IMPORT_SAVES = 0x4C43;
+    private static final int PICK_FOLDER = 0x4C41, EXPORT_SAVES = 0x4C42, IMPORT_SAVES = 0x4C43, ADD_MOD = 0x4C44;
     private static final String LATEST_RELEASE_API = "https://api.github.com/repos/timbo722/ZLAA/releases/latest";
 
     /** The folder chosen: a file path; "" when the picker was cancelled or the folder can't be read as a path;
@@ -239,6 +239,59 @@ public class ZLAAActivity extends SDLActivity {
         } catch (Exception e) {
             Log.e(TAG, "import", e);
             savesResult = "error\tCouldn't read it: " + e.getMessage();
+        }
+    }
+
+    /* ---- Add Mod (Settings > Mods): a mod's .zip through Android's file picker, unpacked into a work folder in the
+     * mods folder; the native side (ui.cpp) names it and checks it. takeModResult() as takeSavesResult(). ---- */
+    private static volatile String modResult, modDir;
+
+    public static void addMod(String dir) {
+        modResult = null;
+        modDir = dir;
+        mSingleton.runOnUiThread(() -> {
+            try {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                mSingleton.startActivityForResult(i, ADD_MOD);
+            } catch (Exception e) {
+                Log.e(TAG, "no file picker", e);
+                modResult = "error\tThis device has no file picker.";
+            }
+        });
+    }
+
+    public static String takeModResult() {
+        String r = modResult;
+        modResult = null;
+        return r;
+    }
+
+    /** The picked .zip unpacked into modDir (made anew); entries that would land outside it are refused */
+    private static void readMod(Uri uri) {
+        String name = displayName(uri);
+        if (!name.toLowerCase(Locale.US).endsWith(".zip")) {
+            modResult = "error\tThat isn't a .zip file. Mods in .rar or .7z files need unpacking and zipping again first.";
+            return;
+        }
+        try (InputStream in = mSingleton.getContentResolver().openInputStream(uri); ZipInputStream zip = new ZipInputStream(in)) {
+            File dir = new File(modDir);
+            dir.mkdirs();
+            String root = dir.getCanonicalPath() + File.separator;
+            int n = 0;
+            for (ZipEntry e; (e = zip.getNextEntry()) != null;) {
+                File f = new File(dir, e.getName());
+                if (!f.getCanonicalPath().startsWith(root)) throw new java.io.IOException("a path outside the mod: " + e.getName());
+                if (e.isDirectory()) { f.mkdirs(); continue; }
+                f.getParentFile().mkdirs();
+                try (OutputStream out = new FileOutputStream(f)) { copy(zip, out); }
+                n++;
+            }
+            modResult = n > 0 ? "ok\t" + name : "error\tThe .zip is empty.";
+        } catch (Exception e) {
+            Log.e(TAG, "add mod", e);
+            modResult = "error\tCouldn't unpack it: " + e.getMessage();
         }
     }
 
@@ -443,6 +496,12 @@ public class ZLAAActivity extends SDLActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == ADD_MOD) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) { modResult = ""; return; }
+            Uri uri = data.getData();
+            new Thread(() -> readMod(uri)).start();
+            return;
+        }
         if (requestCode == EXPORT_SAVES || requestCode == IMPORT_SAVES) {   /* (the copying off the UI thread) */
             if (resultCode != RESULT_OK || data == null) { savesResult = ""; return; }
             ArrayList<Uri> uris = new ArrayList<>();

@@ -16,6 +16,7 @@
 #include "ui_internal.h"
 extern "C" {
 #include "game_lib.h"
+#include "mods.h"
 }
 #include <SDL3/SDL.h>
 #include <stdio.h>
@@ -57,7 +58,7 @@ struct Setting {
     bool slider = false;                                /* shown as a bar (steps of one scale), not just the label */
 };
 
-const char *const kTabs[] = { "Video", "Input", "Audio", "Interface", "About" };
+const char *const kTabs[] = { "Video", "Input", "Audio", "Interface", "Mods", "About" };
 
 #define NEXT_START " Applies the next time the game starts."
 
@@ -425,6 +426,16 @@ void update_start_status() {
 }
 
 void build_settings();
+int mod_page = -1;                                       /* Mods: the mod whose page is open, or -1: the list */
+bool mod_remove_armed;                                   /* Remove Mod pressed once: the next press removes */
+std::string mods_rows();
+void mods_sync();
+int mod_row_of(Rml::Element *e);
+void toggle_mod(int i);
+void show_mod_help(int i);
+void show_mods_help(const std::string &id);
+void start_add_mod();
+void poll_mods();
 
 /* ---- Game Files: the player picks the folder holding their dump (exefs/ and romfs/, or the exefs folder itself
  * with romfs/ beside it). Android asks for "All files access" first, so the files are read where they are ---- */
@@ -699,6 +710,7 @@ void build_settings() {
     if (tab == "Interface" && showing == 1)
         rows += "<row id=\"space-row\"><key>Free Up Space</key><value><span>" + esc(space_label()) + "</span></value></row>";
 #endif
+    if (tab == "Mods") rows = mods_rows();
     if (tab == "About")
         rows = "<about>"
                "<about-head><about-title>ZLAA</about-title><about-version>Version " LAA_VERSION
@@ -717,12 +729,17 @@ void build_settings() {
                "</about>";
     settings_doc->GetElementById("tab-bar")->SetInnerRML(tabs);
     settings_doc->GetElementById("rows")->SetInnerRML(rows);
-    settings_doc->GetElementById("help")->SetInnerRML(tab == "About" ? "" : "<p class=\"hint\">Choose a setting to see what it does.</p>");
+    settings_doc->GetElementById("help")->SetInnerRML(tab == "About" ? ""
+        : tab == "Mods" && !mods_count() ? "<heading>Mods</heading><p>No mods yet. A mod changes the game's files: models, "
+                                           "pictures, text. Each one is a folder in ZLAA's mods folder.</p>"
+        : "<p class=\"hint\">Choose a setting to see what it does.</p>");
     settings_doc->GetElementById("window")->SetClass("about", tab == "About");   /* (the About page has no help pane) */
     settings_doc->GetElementById("hint-a")->SetInnerRML(tab == "About" ? "Open" : "Change");
 }
 
 void open_settings() {
+    mod_page = -1;
+    if (tab == "Mods") mods_sync();
     build_settings();
     settings_doc->SetClass("over-game", showing == 2);   /* (the paused game is dimmed already) */
     settings_doc->Show(Rml::ModalFlag::Modal, Rml::FocusFlag::None);
@@ -752,12 +769,17 @@ void remap_focus(const std::string &id) {             /* (after the rows were ma
     if (Rml::Element *e = settings_doc->GetElementById(id)) e->Focus(true);
 }
 
+void focus_id(const std::string &id) { remap_focus(id); }
+
 void switch_tab(int step) {
     remap_page = false;
+    mod_page = -1;
+    mod_remove_armed = false;
     remap_waiting = -1;
     size_t n = sizeof kTabs / sizeof *kTabs, k = 0;
     while (k < n && tab != kTabs[k]) k++;
     tab = kTabs[(k + n + (size_t)step) % n];
+    if (tab == "Mods") mods_sync();
     build_settings();
     if (Rml::Element *e = settings_doc->QuerySelector("row")) e->Focus(true);
 }
@@ -998,6 +1020,182 @@ void import_saves(const std::string &from) {
     saves_said(std::string("Imported.") + (backup.empty() ? "" : " Your saves from before are kept in the app's folder, in save-backups."), false, true);
 }
 
+/* ---- Mods (runtime/mods.h): one row per mod in the mods folder, On/Off with left/right; A opens its page (on/off,
+ * move up/down: the first wins when two change the same file, remove). The order and switches are LAA_MODS in the
+ * config. Add Mod (Android): a .zip through Android's file picker, unpacked into the mods folder. Adding and removing
+ * only on the start screen (the running game reads the mods' files); changes apply when the game starts. ---- */
+std::string mods_note;                                   /* what the last Add Mod did (the help pane) */
+bool mods_bad;
+int mods_waiting;                                        /* waiting for the picker / the unpacking */
+
+void mods_sync() {                                       /* the config's order into LAA_MODS, then the folder read */
+    if (!fixed["LAA_MODS"]) {
+        std::string v = config.count("LAA_MODS") ? config["LAA_MODS"] : "";
+        if (v.empty()) unsetenv("LAA_MODS"); else setenv("LAA_MODS", v.c_str(), 1);
+    }
+    mods_scan();
+    mods_check(ui_game_exefs());                         /* (what each mod's patches would do with these game files) */
+}
+
+void mods_save() {
+    if (fixed["LAA_MODS"]) return;
+    config["LAA_MODS"] = mods_order();
+    save_config();
+    setenv("LAA_MODS", config["LAA_MODS"].c_str(), 1);
+    settings_changed = 1;
+    printf("menu: LAA_MODS=%s\n", config["LAA_MODS"].c_str());
+}
+
+std::string plural(int n, const char *one, const char *many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
+
+void show_mod_help(int i) {
+    Mod *m = mods_get(i);
+    if (!m) return;
+    std::string h = "<heading>" + esc(m->name) + "</heading>";
+    std::string what;
+    if (m->files) what += "<p>" + plural(m->files, "file", "files") + " for the game's files.</p>";
+    if (m->data_patches) what += "<p>Patches for your game version that change the game's data: they work.</p>";
+    if (m->code_files) what += "<p class=\"bad\">Patches that change the game's code: they can't work in ZLAA (the game's "
+                               "code is translated ahead of time) and are left out.</p>";
+    if (m->patch_files && !m->data_patches && !m->code_files)
+        what += "<p class=\"bad\">Its patches are for another version of the game.</p>";
+    if (what.empty()) what = "<p class=\"bad\">Nothing ZLAA can load: no romfs or exefs folder in it.</p>";
+    h += what;
+    char other[256];
+    int shared = mods_conflicts(i, other, sizeof other);
+    if (shared) h += "<p class=\"bad\">" + plural(shared, "file is", "files are") + " also in " + esc(other) +
+                     ", which is higher in the list: that mod's are used.</p>";
+    if (fixed["LAA_MODS"]) h += "<p class=\"hint\">Set in env.txt (LAA_MODS): remove the line there to choose here.</p>";
+    h += "<p class=\"hint\">Changes apply the next time the game starts.</p>";
+    settings_doc->GetElementById("help")->SetInnerRML(h);
+}
+
+void show_mods_help(const std::string &id) {
+    std::string h;
+    if (id == "mod-add")
+        h = "<heading>Add Mod</heading><p>Choose a mod's .zip file (for Link's Awakening on Switch: with a romfs or "
+            "exefs folder). Mods in .rar or .7z files need unpacking and zipping again first.</p>";
+    else if (id == "mod-folder")
+        h = "<heading>Open Mods Folder</heading><p>Each folder in it is one mod (with a romfs or exefs folder "
+            "inside).</p><p class=\"hint\">" + esc(mods_folder()) + "</p>";
+    else if (id == "mod-up" || id == "mod-down")
+        h = "<heading>Order</heading><p>When two mods change the same file, the one higher in the list is used.</p>";
+    else if (id == "mod-remove")
+        h = "<heading>Remove Mod</heading><p>Deletes this mod's folder from ZLAA's mods folder.</p>";
+    else if (id == "mod-on" && mod_page >= 0) { show_mod_help(mod_page); return; }
+    if (id == "mod-add" && !mods_note.empty()) h += std::string("<p") + (mods_bad ? " class=\"bad\"" : "") + ">" + esc(mods_note) + "</p>";
+    settings_doc->GetElementById("help")->SetInnerRML(h);
+}
+
+void mods_said(const std::string &text, bool bad) {
+    mods_note = text;
+    mods_bad = bad;
+    printf("menu: %s\n", text.c_str());
+    show_mods_help("mod-add");
+}
+
+std::string mods_work_folder() { return std::string(mods_folder()) + "/.adding"; }
+
+void start_add_mod() {
+    make_dirs(mods_folder());
+    remove_tree(mods_work_folder());
+    mods_waiting = 1;
+    mods_said("Choose a mod's .zip file.", false);
+    host_add_mod(mods_work_folder().c_str());
+}
+
+void focus_id(const std::string &id);
+
+/* The unpacked .zip in .adding: a folder of its own in the mods folder, named after the zip (or its one folder) */
+void finish_add_mod(const std::string &zip_name) {
+    std::string work = mods_work_folder(), from = work;
+    std::vector<std::string> names;
+    if (DIR *d = opendir(work.c_str())) {
+        while (struct dirent *e = readdir(d)) if (e->d_name[0] != '.' && strcmp(e->d_name, "__MACOSX")) names.push_back(e->d_name);
+        closedir(d);
+    }
+    std::string name = zip_name;
+    if (name.size() > 4 && strcasecmp(name.c_str() + name.size() - 4, ".zip") == 0) name.resize(name.size() - 4);
+    if (names.size() == 1 && is_dir(work + "/" + names[0]) && strcasecmp(names[0].c_str(), "romfs") &&
+        strcasecmp(names[0].c_str(), "exefs") && strcasecmp(names[0].c_str(), "atmosphere"))
+        { from = work + "/" + names[0]; name = names[0]; }         /* (the zip holds one folder: the mod's name) */
+    for (char &c : name) if (c == '/' || c == '|' || c == ':') c = '_';
+    if (name.empty() || name[0] == '.') name = "Mod" + name;
+    std::string to = std::string(mods_folder()) + "/" + name;
+    for (int k = 2; is_dir(to) || is_file(to); k++) to = std::string(mods_folder()) + "/" + name + " (" + std::to_string(k) + ")";
+    if (rename(from.c_str(), to.c_str()) != 0) { mods_said("Couldn't add it to the mods folder.", true); remove_tree(work); return; }
+    remove_tree(work);
+    mods_sync();
+    std::string added = to.substr(to.find_last_of('/') + 1);
+    int i = 0;
+    while (i < mods_count() && mods_get(i)->name != added) i++;
+    Mod *m = mods_get(i);
+    if (m && !m->romfs && !m->exefs) {
+        remove_tree(to);
+        mods_sync();
+        mods_said("That isn't a Link's Awakening mod: no romfs or exefs folder in it. Nothing was added.", true);
+    } else {
+        mods_save();
+        mods_said("Added " + added + ".", false);
+    }
+    build_settings();
+    focus_id("mod-add");
+}
+
+void poll_mods() {
+    char r[600];
+    if (!mods_waiting || !host_mod_result(r, sizeof r)) return;
+    mods_waiting = 0;
+    std::string a = r, what = a.substr(0, a.find('\t')), rest = a.find('\t') == std::string::npos ? "" : a.substr(a.find('\t') + 1);
+    if (a.empty()) mods_said("", false);                             /* (cancelled) */
+    else if (what == "error") { mods_said(rest, true); remove_tree(mods_work_folder()); }
+    else finish_add_mod(rest);
+}
+
+std::string mods_rows() {
+    std::string rows;
+    const char *lock = fixed["LAA_MODS"] ? " class=\"fixed\"" : "";
+    if (mod_page >= 0 && mods_get(mod_page)) {
+        Mod *m = mods_get(mod_page);
+        rows += std::string("<row id=\"mod-on\"") + lock + "><key>" + esc(m->name) + "</key><value><icon class=\"left\"/><span>" +
+                (m->on ? "On" : "Off") + "</span><icon class=\"right\"/></value></row>";
+        if (mod_page > 0) rows += std::string("<row id=\"mod-up\"") + lock + "><key>Move Up</key><value></value></row>";
+        if (mod_page + 1 < mods_count()) rows += std::string("<row id=\"mod-down\"") + lock + "><key>Move Down</key><value></value></row>";
+        if (showing == 1)
+            rows += std::string("<row id=\"mod-remove\"><key>") + (mod_remove_armed ? "Press A again to remove" : "Remove Mod") +
+                    "</key><value></value></row>";
+        return rows;
+    }
+    for (int i = 0; i < mods_count(); i++) {
+        Mod *m = mods_get(i);
+        char other[256];
+        bool loses = mods_conflicts(i, other, sizeof other) > 0 || (!m->files && !m->data_patches);
+        rows += "<row id=\"mod-" + std::to_string(i) + "\"" + lock + "><key>" + esc(m->name) + (loses ? " <icon class=\"warn\"/>" : "") +
+                "</key><value><icon class=\"left\"/><span>" + (m->on ? "On" : "Off") + "</span><icon class=\"right\"/></value></row>";
+    }
+#ifdef __ANDROID__
+    if (showing == 1) rows += "<row id=\"mod-add\"><key>Add Mod</key><value><icon class=\"folder\"/></value></row>";
+#else
+    rows += "<row id=\"mod-folder\"><key>Open Mods Folder</key><value><icon class=\"folder\"/></value></row>";
+#endif
+    return rows;
+}
+
+int mod_row_of(Rml::Element *e) {
+    for (; e; e = e->GetParentNode()) {
+        const std::string &id = e->GetId();
+        if (id.rfind("mod-", 0) == 0 && isdigit((unsigned char)id[4])) return atoi(id.c_str() + 4);
+    }
+    return -1;
+}
+
+void toggle_mod(int i) {
+    Mod *m = mods_get(i);
+    if (!m || fixed["LAA_MODS"]) return;
+    m->on = !m->on;
+    mods_save();
+}
+
 std::vector<std::string> unneeded_files() {
     std::vector<std::string> out;
 #ifdef __ANDROID__
@@ -1126,6 +1324,8 @@ public:
             if (e && e->GetTagName() == "row")              /* (a long page: the focused row scrolled into sight) */
                 e->ScrollIntoView(Rml::ScrollIntoViewOptions(Rml::ScrollAlignment::Nearest));
             if (e && e->GetId().rfind("remap-", 0) == 0) { show_remap_help(); return; }
+            if (e && mod_row_of(e) >= 0) { show_mod_help(mod_row_of(e)); return; }
+            if (e && e->GetId().rfind("mod-", 0) == 0) { show_mods_help(e->GetId()); return; }
             if (e && e->GetId() == "files-row") show_files_help("", false);
             else if (e && e->GetId() == "space-row") show_space_help();
             else if (e && (e->GetId() == "export-row" || e->GetId() == "import-row")) show_saves_help(e->GetId() == "import-row");
@@ -1154,6 +1354,44 @@ public:
                 remap_since = SDL_GetTicks();
                 build_settings();
                 remap_focus(id);
+                return;
+            }
+            if (mod_row_of(e) >= 0 && mod_page < 0) {      /* (a mod: its page) */
+                mod_page = mod_row_of(e);
+                mod_remove_armed = false;
+                build_settings();
+                focus_id("mod-on");
+                return;
+            }
+            if (id == "mod-on") { toggle_mod(mod_page); build_settings(); focus_id("mod-on"); return; }
+            if ((id == "mod-up" || id == "mod-down") && !fixed["LAA_MODS"]) {
+                int to = mod_page + (id == "mod-up" ? -1 : 1);
+                mods_move(mod_page, to);
+                mod_page = to;
+                mods_save();
+                build_settings();
+                focus_id(mod_page == 0 ? "mod-down" : mod_page + 1 == mods_count() ? "mod-up" : id);
+                return;
+            }
+            if (id == "mod-remove") {
+                if (!mod_remove_armed) { mod_remove_armed = true; build_settings(); focus_id("mod-remove"); return; }
+                Mod *m = mods_get(mod_page);
+                std::string name = m ? m->name : "";
+                if (m) remove_tree(std::string(mods_folder()) + "/" + name);
+                mod_page = -1;
+                mod_remove_armed = false;
+                mods_sync();
+                mods_save();
+                mods_note.clear();
+                build_settings();
+                if (Rml::Element *r = settings_doc->QuerySelector("row")) r->Focus(true);
+                printf("menu: removed mod %s\n", name.c_str());
+                return;
+            }
+            if (id == "mod-add") { start_add_mod(); return; }
+            if (id == "mod-folder") {
+                make_dirs(mods_folder());
+                SDL_OpenURL((std::string("file://") + mods_folder()).c_str());
                 return;
             }
             if (id == "files-row") { choose_game_files(); return; }
@@ -1210,6 +1448,16 @@ void act(int action) {
     case UI_DOWN: key(Rml::Input::KI_DOWN); break;
     case UI_LEFT: case UI_RIGHT:
         if (in_settings && focused_row() >= 0) change_setting(focused_row(), action == UI_LEFT ? -1 : 1);
+        else if (in_settings && mod_row_of(context->GetFocusElement()) >= 0) {
+            int i = mod_row_of(context->GetFocusElement());
+            toggle_mod(i);
+            build_settings();
+            focus_id("mod-" + std::to_string(i));
+        } else if (in_settings && context->GetFocusElement() && context->GetFocusElement()->GetId() == "mod-on") {
+            toggle_mod(mod_page);
+            build_settings();
+            focus_id("mod-on");
+        }
         else key(action == UI_LEFT ? Rml::Input::KI_LEFT : Rml::Input::KI_RIGHT);
         break;
     case UI_ACCEPT: key(Rml::Input::KI_RETURN); break;
@@ -1218,6 +1466,13 @@ void act(int action) {
         else if (update_doc && update_doc->IsVisible()) close_update();
         else if (news_doc && news_doc->IsVisible()) close_whats_new();
         else if (in_settings && remap_page) remap_leave();
+        else if (in_settings && mod_page >= 0) {
+            int i = mod_page;
+            mod_page = -1;
+            mod_remove_armed = false;
+            build_settings();
+            focus_id("mod-" + std::to_string(i));
+        }
         else if (in_settings) close_settings();
         else if (showing == 2) result = UI_RESUME;
         break;
@@ -1238,6 +1493,7 @@ extern "C" int ui_init(void *sdl_window, const UiPaths *p) {
     }
     for (const Setting &s : kSettings) fixed[s.var] = getenv(s.var) != NULL;
     fixed["LAA_REMAP"] = getenv("LAA_REMAP") != NULL;
+    fixed["LAA_MODS"] = getenv("LAA_MODS") != NULL;
     load_config();
     for (int k = 0; k < 2; k++) {                        /* the game files the player chose (env.txt lines win) */
         const char *var = k ? "LAA_ROMFS" : "LAA_EXEFS";
@@ -1373,7 +1629,7 @@ extern "C" int ui_frame(void) {
         remap_focus("remap-" + std::to_string(t));
     }
     const char *shot = run_script();
-    if (showing == 1) { poll_picking(); poll_saves(); update_build(); poll_update_check(); }
+    if (showing == 1) { poll_picking(); poll_saves(); poll_mods(); update_build(); poll_update_check(); }
     if (update_doc->IsVisible()) refresh_update();
     for (int a = UI_UP; a <= UI_RIGHT; a++)              /* held directions repeat */
         if (held_since[a] && now >= repeat_at[a]) { repeat_at[a] = now + 90000000ull; act(a); }
@@ -1436,6 +1692,11 @@ extern "C" void ui_button_pressed(int source) {
 }
 
 extern "C" void ui_apply_settings(void) {
+    if (!fixed["LAA_MODS"]) {                         /* (Mods: the order and switches, like the settings) */
+        std::string m = config.count("LAA_MODS") ? config["LAA_MODS"] : "";
+        if (!m.empty()) setenv("LAA_MODS", m.c_str(), 1);
+        else unsetenv("LAA_MODS");
+    }
     if (!fixed["LAA_REMAP"]) {                        /* (Button Remapping: kept in the config like the settings) */
         std::string r = config.count("LAA_REMAP") ? config["LAA_REMAP"] : "";
         if (!r.empty()) setenv("LAA_REMAP", r.c_str(), 1);
