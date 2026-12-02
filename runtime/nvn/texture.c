@@ -43,10 +43,11 @@ static void nvnTextureBuilderSetStride(CPU *c)           { TB->d.stride = ARG(1)
 /* (builder, pool, offset) */
 static void nvnTextureBuilderSetStorage(CPU *c)          { TB->d.pool = ARG(1); TB->d.offset = ARG(2); }
 static void nvnTextureBuilderSetPackagedTextureData(CPU *c) { TB->packaged_data = ARG(1); }
-/* (builder, const NVNpackagedTextureLayout *): 8 bytes from the texture file. The low word is
- * the block height (log2 GOBs) the texture was tiled with, which can differ from the default. */
+/* (builder, const NVNpackagedTextureLayout *): 8 bytes from the texture file. Its low 3 bits are
+ * the block height (log2 GOBs) the texture was tiled with, which can differ from the default; the
+ * other bits are flags (texture tools for mods write 0x40, 0x41: block height 0, 1). */
 static void nvnTextureBuilderSetPackagedTextureLayout(CPU *c) {
-    uint32_t bh = ARG(1) ? g_ld32(ARG(1)) : ~0u;
+    uint32_t bh = ARG(1) ? g_ld32(ARG(1)) & 7 : ~0u;
     TB->d.block_height_log2 = bh <= 5 ? bh : ~0u;
 }
 static void nvnTextureBuilderSetGLTextureName(CPU *c) { TB->gl_name = (uint32_t)ARG(1); }
