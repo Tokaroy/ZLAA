@@ -336,8 +336,8 @@ static int heat(void) {                              /* how many tools may run n
     if (allowed < 0) allowed = 0;
     if (allowed != was || now_s() - logged >= 60) {
         logged = now_s();
-        printf("build: board %.1f C, cpu %.1f C (smoothed %.1f), thermal headroom %.2f (%s): %d at a time\n", board, cpu,
-               cpu_avg, h, speeds[speed].name, allowed);
+        printf("build: %.0f s: board %.1f C, cpu %.1f C (smoothed %.1f), thermal headroom %.2f (%s): %d at a time\n",
+               now_s() - build_t0, board, cpu, cpu_avg, h, speeds[speed].name, allowed);
     }
     return allowed;
 }
@@ -548,6 +548,14 @@ static void *build_thread(void *arg) {
     snprintf(lib, sizeof lib, "%s/libgame-%s.so", work_dir, game_id);
     snprintf(dst, sizeof dst, "%s/libgame-%s.so", game_dir, game_id);
     build_t0 = now_s();
+    if (getenv("LAA_BUILD_FRESH")) {                 /* (tests: nothing kept from an earlier build, as after an update) */
+        remove_tree(gen);
+        remove_tree(obj);
+        char cache[4400];
+        snprintf(cache, sizeof cache, "%s/zigcache", work_dir);
+        remove_tree(cache);
+        printf("build: starting fresh (LAA_BUILD_FRESH)\n");
+    }
     make_dirs(work_dir);
     make_dirs(log_dir);
     for (int k = 0; k < 3; k++) {                    /* (each build's logs fresh) */
