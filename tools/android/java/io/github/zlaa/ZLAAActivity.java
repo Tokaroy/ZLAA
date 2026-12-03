@@ -3,7 +3,9 @@ package io.github.zlaa;
 import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
@@ -31,6 +33,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -302,6 +305,10 @@ public class ZLAAActivity extends SDLActivity {
     private static volatile String updateMessage = "";
     private static volatile boolean updateCancel;
     private static final String INSTALL_RESULT = "io.github.zlaa.INSTALL_RESULT";
+    // The installer's answer carries this secret (other apps can't read a PendingIntent): this activity is exported,
+    // so any app could send an INSTALL_RESULT with an intent of its own for us to start
+    private static final String INSTALL_TOKEN = "io.github.zlaa.INSTALL_TOKEN";
+    private static volatile String installToken;
 
     /** Reads GitHub's latest release: its tag, and ZLAA.apk's address, size and SHA-256. Returns the tag. */
     private static String fetchLatest() throws Exception {
@@ -438,7 +445,9 @@ public class ZLAAActivity extends SDLActivity {
                     for (int n; (n = in.read(b)) > 0;) out.write(b, 0, n);
                     session.fsync(out);
                 }
-                Intent result = new Intent(mSingleton, ZLAAActivity.class).setAction(INSTALL_RESULT);
+                installToken = UUID.randomUUID().toString();
+                Intent result = new Intent(mSingleton, ZLAAActivity.class).setAction(INSTALL_RESULT)
+                    .putExtra(INSTALL_TOKEN, installToken);
                 PendingIntent pending = PendingIntent.getActivity(mSingleton, 1, result,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
                 updateState = UPDATE_INSTALLING;
@@ -452,16 +461,34 @@ public class ZLAAActivity extends SDLActivity {
         }
     }
 
+    /** Whether the intent opens a system app's screen (the package installer), nothing else */
+    private boolean isSystemActivity(Intent intent) {
+        ResolveInfo r = getPackageManager().resolveActivity(intent, 0);
+        return r != null && r.activityInfo != null && r.activityInfo.applicationInfo != null
+            && (r.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+    }
+
     /** The installer's answer: ask the player (Android's own "Update this app?"), or what went wrong */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent == null || !INSTALL_RESULT.equals(intent.getAction())) return;
+        String token = intent.getStringExtra(INSTALL_TOKEN);
+        if (updateState != UPDATE_INSTALLING || installToken == null || !installToken.equals(token)) {
+            Log.w(TAG, "update: an install result that isn't ours: ignored");
+            return;
+        }
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         Log.i(TAG, "update: installer status " + status + " " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) startActivity(confirm);
+            if (confirm != null && isSystemActivity(confirm)) {        // (Android's own "Update this app?" screen)
+                confirm.removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                startActivity(confirm);
+            } else {
+                failUpdate("Android didn't install the update.");
+            }
         } else if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
             updateMessage = "";
             updateState = UPDATE_IDLE;                      // (the player chose Cancel)
