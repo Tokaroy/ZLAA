@@ -308,8 +308,8 @@ def link(zig, objects, work, lib, game_id, env, logs):
     stub_c, stub_o, stub = (os.path.join(work, n) for n in ("libmain_stub.c", "libmain_stub.o", "libmain.so"))
     open(stub_c, "w").write("/* a stand-in for ZLAA's libmain.so, to link against */\nint zlaa_libmain_stub;\n")
     rsp = os.path.join(work, "objects.txt")
-    with open(rsp, "w") as f:
-        f.write("\n".join(o.replace("\\", "/") for o in objects) + "\n")
+    with open(rsp, "w") as f:                    # (each path quoted: lld splits a response file at spaces, and
+        f.write("\n".join('"%s"' % o.replace("\\", "/").replace('"', '\\"') for o in objects) + "\n")   # folder names have them)
     with open(os.path.join(logs, "link.log"), "w") as log:
         for cmd in (zig + ["cc", "-target", "aarch64-linux-musl", "-fPIC", "-c", stub_c, "-o", stub_o],
                     zig + ["ld.lld", "-shared", "-o", stub, stub_o, "-soname", "libmain.so"],
@@ -388,7 +388,11 @@ def main():
         say("\nStopped. Run it again to carry on where it stopped.")
         sys.exit(1)
     say("\nDone in %s: %s (%.0f MB)" % (fmt_time(time.time() - t0), lib, os.path.getsize(lib) / 1e6))
-    if not args.keep:
+    try:                                         # (never the result with it: --work holding --out)
+        keep = args.keep or os.path.commonpath([work, os.path.abspath(lib)]) == work
+    except ValueError:                           # (Windows: on different drives)
+        keep = args.keep
+    if not keep:
         shutil.rmtree(work, ignore_errors=True)
     if args.push:
         push(lib)

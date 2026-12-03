@@ -3,7 +3,7 @@
 # (only when it changed) to <app folder>/game, where the app picks it up at start-up
 # (runtime/game_lib.c copies it to internal storage). Stops at the first failure.
 . "$(dirname "$0")/env.sh"
-set -e
+set -e -o pipefail                    # (a failed install or push stops it, though piped into tail)
 cd "$(dirname "$0")/../.."
 B=~/laar-build/android/build/game
 out=$(cmake --build $B --target main game 2>&1) || { echo "$out" | grep -E "error|FAILED" | head; exit 1; }

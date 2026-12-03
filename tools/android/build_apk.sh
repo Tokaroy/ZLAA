@@ -48,8 +48,9 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/zip/lib/arm64-v8a"
 
 # 2. Java: SDL's activity and helpers, our ZLAAActivity (java/) -> .class files -> classes.dex
 find "$SDL_JAVA" "$HERE/java" -name '*.java' > "$OUT/java_files.txt"
-javac -nowarn -source 11 -target 11 -classpath "$PLATFORM" -d "$OUT/classes" @"$OUT/java_files.txt" 2>&1 \
-    | grep -v -E "^warning|^Note:|^[0-9]+ warning" || true
+jout=$(javac -nowarn -source 11 -target 11 -classpath "$PLATFORM" -d "$OUT/classes" @"$OUT/java_files.txt" 2>&1) \
+    || { echo "$jout"; echo "javac failed"; exit 1; }   # (a failed compile stops here, not in an APK without a class)
+echo "$jout" | grep -v -E "^warning|^Note:|^[0-9]+ warning" || true
 "$BT/d8" --release --min-api 30 --lib "$PLATFORM" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
 
 # 3. Native libraries. Debug info stripped (it would make libmain.so several times bigger);
