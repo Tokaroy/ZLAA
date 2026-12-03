@@ -747,10 +747,11 @@ static void patch_mod(Mod *m, const GameImage *img, int dry) {
         else if (!gm) m->other_files++;                /* (another version's patches: quietly not ours) */
         else {
             int code = 0, outside = 0;
+            uint64_t data_end = (uint64_t)gm->data_off + gm->data_size;
             for (int k = 0; k < f.n; k++) {
-                uint64_t a = f.p[k].off, e = a + f.p[k].len;
-                if (a < gm->text_off + gm->text_size && e > gm->text_off) code++;
-                if (e > gm->data_off + gm->data_size) outside++;
+                uint64_t a = f.p[k].off, len = f.p[k].len;
+                if (a > data_end || len > data_end - a) { outside++; continue; }   /* (never a + len: it could wrap) */
+                if (a < (uint64_t)gm->text_off + gm->text_size && a + len > gm->text_off) code++;
             }
             if (code && !outside && is_fps60(gm, &f)) {
                 m->not_needed++;

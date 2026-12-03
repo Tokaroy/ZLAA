@@ -82,6 +82,9 @@ static void out_pad(Out *o, size_t to) { if (to > o->n) { out_reserve(o, to); me
 typedef struct { uint64_t brti, mip_arr, data; uint32_t mips, size, align; } Tex;
 typedef struct { Buf b; uint32_t count, shift, rlt; uint64_t brtd; Tex *t; } Bntx;
 
+/* off..off+len inside 0..limit, without adding first (a mod file's 64-bit offsets could wrap the sum around) */
+static int fits(uint64_t off, uint64_t len, uint64_t limit) { return off <= limit && len <= limit - off; }
+
 static int bntx_parse(Buf b, Bntx *x) {
     memset(x, 0, sizeof *x);
     x->b = b;
@@ -91,20 +94,20 @@ static int bntx_parse(Buf b, Bntx *x) {
     x->count = r32(b.p + 0x24);
     uint64_t info = r64(b.p + 0x28);
     x->brtd = r64(b.p + 0x30);
-    if (x->shift > 16 || x->rlt > b.n || x->rlt < x->brtd + 0x10 || x->brtd + 0x10 > b.n || memcmp(b.p + x->brtd, "BRTD", 4) ||
-        info + 8ull * x->count > x->brtd || x->count > 100000) return -1;
+    if (x->shift > 16 || x->count > 100000 || !fits(x->brtd, 0x10, b.n) || x->rlt > b.n || x->rlt < x->brtd + 0x10 ||
+        memcmp(b.p + x->brtd, "BRTD", 4) || !fits(info, 8ull * x->count, x->brtd)) return -1;
     x->t = calloc(x->count ? x->count : 1, sizeof *x->t);
     for (uint32_t i = 0; i < x->count; i++) {
         Tex *t = &x->t[i];
         t->brti = r64(b.p + info + 8ull * i);
-        if (t->brti + 0xA0 > x->brtd || memcmp(b.p + t->brti, "BRTI", 4)) return -1;
+        if (!fits(t->brti, 0xA0, x->brtd) || memcmp(b.p + t->brti, "BRTI", 4)) return -1;
         t->mips = r16(b.p + t->brti + 0x16);
         t->size = r32(b.p + t->brti + 0x50);
         t->align = r32(b.p + t->brti + 0x54);
         t->mip_arr = r64(b.p + t->brti + 0x70);
-        if (!t->mips || t->mip_arr + 8ull * t->mips > x->brtd) return -1;
+        if (!t->mips || !fits(t->mip_arr, 8ull * t->mips, x->brtd)) return -1;
         t->data = r64(b.p + t->mip_arr);
-        if (t->data < x->brtd + 0x10 || t->data + t->size > x->rlt) return -1;
+        if (t->data < x->brtd + 0x10 || !fits(t->data, t->size, x->rlt)) return -1;
         for (uint32_t k = 1; k < t->mips; k++)
             if (r64(b.p + t->mip_arr + 8ull * k) < t->data || r64(b.p + t->mip_arr + 8ull * k) > t->data + t->size) return -1;
     }
@@ -146,8 +149,8 @@ static uint64_t tex_hash(const Bntx *a, uint32_t i) {
 
 static void tex_name(const Bntx *a, uint32_t i, char *out, size_t size) {
     uint64_t p = r64(a->b.p + a->t[i].brti + 0x60);
-    size_t len = p + 2 <= a->brtd ? r16(a->b.p + p) : 0;
-    if (p + 2 + len > a->brtd) len = 0;
+    size_t len = fits(p, 2, a->brtd) ? r16(a->b.p + p) : 0;
+    if (!fits(p, 2 + (uint64_t)len, a->brtd)) len = 0;
     if (len >= size) len = size - 1;
     memcpy(out, a->b.p + p + 2, len);
     out[len] = 0;
