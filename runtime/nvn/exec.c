@@ -354,13 +354,17 @@ static void display_rect(const Window *w, int32_t out[4]) {
     }
 }
 
-/* The thread that presents is the game's main thread, and it decides the frame rate. Android
- * put it on the Thor's middle cores (2.7 GHz); the fastest core (a Cortex-X3, 3.2 GHz and wider)
- * finishes a frame sooner. So it is moved there, once: the core with the highest top clock.
- * LAA_NO_PIN=1: leave it to the scheduler. */
+/* The thread that presents is the game's main thread, and it decides the frame rate. By default the system's
+ * scheduler places it: on the Thor a middle core (Android keeps them at 2.7 GHz with the screen on anyway), the
+ * fastest core (a Cortex-X3) only when it needs it. LAA_PIN_FAST=1 moves it to the core with the highest top clock
+ * for good: measured 2026-12-03 (10-min 1080p walks from the same start) 3 frames over 20 ms in 36000 instead of 6,
+ * but the CPU 7.5 C and the GPU 6 C hotter. (Before, it was pinned once at the first frame and Android reset that
+ * while the app started: so it already ran this way.) LAA_MAIN_CORE=n: that core. */
+static int main_core = -1;
+
 static void pin_to_fastest_core(void) {
 #ifdef __linux__
-    if (getenv("LAA_NO_PIN")) return;
+    if (!getenv("LAA_PIN_FAST") && !getenv("LAA_MAIN_CORE")) return;
     int best = -1;
     long best_khz = 0;
     for (int cpu = 0; cpu < 64; cpu++) {
@@ -378,8 +382,32 @@ static void pin_to_fastest_core(void) {
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET(best, &set);
-    if (sched_setaffinity(0, sizeof set, &set) == 0)
+    if (sched_setaffinity(0, sizeof set, &set) == 0) {
+        main_core = best;
         fprintf(stderr, "nvn: the game's main thread runs on cpu %d\n", best);
+    }
+#endif
+}
+
+/* Android resets a pinned thread's cores while the app starts (it puts the app in its CPU group: all cores) and
+ * when it comes back from the background: so a pin is checked every 60 frames and made again */
+static void keep_pinned(void) {
+#ifdef __linux__
+    static int resets;
+    if (main_core < 0) return;
+    cpu_set_t now;
+    if (sched_getaffinity(0, sizeof now, &now) != 0 || (CPU_COUNT(&now) == 1 && CPU_ISSET(main_core, &now))) return;
+    if (resets++ < 5) {                              /* (the first few: how often it happens) */
+        char list[160] = "";
+        for (int cpu = 0, n = 0; cpu < 64 && n < (int)sizeof list - 4; cpu++)
+            if (CPU_ISSET(cpu, &now)) n += snprintf(list + n, sizeof list - n, "%s%d", n ? "," : "", cpu);
+        fprintf(stderr, "nvn: frame %" PRIu64 ": the main thread's cores were reset to %s: back on cpu %d\n", frames, list,
+                main_core);
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(main_core, &set);
+    sched_setaffinity(0, sizeof set, &set);
 #endif
 }
 
@@ -611,6 +639,7 @@ void nvn_present(const Window *w, uint64_t texture) {
         adpf_start();
 #endif
     }
+    if (frames % 60 == 0) keep_pinned();
 #ifdef __ANDROID__
     adpf_frame();
 #endif
