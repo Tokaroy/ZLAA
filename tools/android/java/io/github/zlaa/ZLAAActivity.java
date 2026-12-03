@@ -34,6 +34,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -51,7 +52,7 @@ public class ZLAAActivity extends SDLActivity {
 
     /** The folder chosen: a file path; "" when the picker was cancelled or the folder can't be read as a path;
      *  null while there is no answer (yet). */
-    private static volatile String picked;
+    private static final AtomicReference<String> picked = new AtomicReference<>();
 
     /** May the app read files anywhere in shared storage? */
     public static boolean hasFilesAccess() {
@@ -73,21 +74,20 @@ public class ZLAAActivity extends SDLActivity {
 
     /** Opens the folder picker; the answer comes to takePickedFolder(). */
     public static void pickFolder() {
-        picked = null;
+        picked.set(null);
         mSingleton.runOnUiThread(() -> {
             try {
                 mSingleton.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_FOLDER);
             } catch (Exception e) {
                 Log.e(TAG, "no folder picker", e);
-                picked = "";
+                picked.set("");
             }
         });
     }
 
     /** The picker's answer once (see picked), then null again. */
     public static String takePickedFolder() {
-        String p = picked;
-        picked = null;
+        String p = picked.getAndSet(null);
         return p;
     }
 
@@ -131,11 +131,12 @@ public class ZLAAActivity extends SDLActivity {
      * player chooses where the export goes (a .zip) and what to import (a .zip, or the save files themselves). The
      * native side (runtime/ui/ui.cpp) polls takeSavesResult(): null while waiting, "" cancelled, "ok\t<name>",
      * "error\t<message>". No "All files access" needed. ---- */
-    private static volatile String savesResult, savesDir;
+    private static final AtomicReference<String> savesResult = new AtomicReference<>();
+    private static volatile String savesDir;
 
     /** Export: Android's save dialog, then the save files of dir into the chosen .zip */
     public static void exportSaves(String dir) {
-        savesResult = null;
+        savesResult.set(null);
         savesDir = dir;
         mSingleton.runOnUiThread(() -> {
             try {
@@ -146,14 +147,14 @@ public class ZLAAActivity extends SDLActivity {
                 mSingleton.startActivityForResult(i, EXPORT_SAVES);
             } catch (Exception e) {
                 Log.e(TAG, "no save dialog", e);
-                savesResult = "error\tThis device has no save dialog.";
+                savesResult.set("error\tThis device has no save dialog.");
             }
         });
     }
 
     /** Import: Android's file picker (a .zip, or several files), unpacked / copied into dir (emptied first) */
     public static void importSaves(String dir) {
-        savesResult = null;
+        savesResult.set(null);
         savesDir = dir;
         mSingleton.runOnUiThread(() -> {
             try {
@@ -164,14 +165,13 @@ public class ZLAAActivity extends SDLActivity {
                 mSingleton.startActivityForResult(i, IMPORT_SAVES);
             } catch (Exception e) {
                 Log.e(TAG, "no file picker", e);
-                savesResult = "error\tThis device has no file picker.";
+                savesResult.set("error\tThis device has no file picker.");
             }
         });
     }
 
     public static String takeSavesResult() {
-        String r = savesResult;
-        savesResult = null;
+        String r = savesResult.getAndSet(null);
         return r;
     }
 
@@ -206,10 +206,10 @@ public class ZLAAActivity extends SDLActivity {
                 zip.closeEntry();
                 n++;
             }
-            savesResult = n > 0 ? "ok\t" + displayName(uri) : "error\tNo saves to export.";
+            savesResult.set(n > 0 ? "ok\t" + displayName(uri) : "error\tNo saves to export.");
         } catch (Exception e) {
             Log.e(TAG, "export", e);
-            savesResult = "error\tCouldn't write the file: " + e.getMessage();
+            savesResult.set("error\tCouldn't write the file: " + e.getMessage());
         }
     }
 
@@ -238,21 +238,21 @@ public class ZLAAActivity extends SDLActivity {
                     }
                 }
             }
-            savesResult = n > 0 ? "ok\t" + (uris.size() == 1 ? displayName(uris.get(0)) : uris.size() + " files")
-                                : "error\tNo save files there: choose a .zip from Export Saves, or the save files (savedata0.bin...).";
+            savesResult.set(n > 0 ? "ok\t" + (uris.size() == 1 ? displayName(uris.get(0)) : uris.size() + " files")
+                                : "error\tNo save files there: choose a .zip from Export Saves, or the save files (savedata0.bin...).");
         } catch (Exception e) {
             Log.e(TAG, "import", e);
-            savesResult = "error\tCouldn't read it: " + e.getMessage();
+            savesResult.set("error\tCouldn't read it: " + e.getMessage());
         }
     }
 
     /* ---- Add Mod (Settings > Mods): a mod's .zip, .rar or .7z through Android's file picker, handed to the native
      * side open ("fd\t<fd>\t<name>"), which unpacks it (mod_archive.c), names it and checks it (ui.cpp).
      * takeModResult() as takeSavesResult(). ---- */
-    private static volatile String modResult;
+    private static final AtomicReference<String> modResult = new AtomicReference<>();
 
     public static void addMod(String dir) {
-        modResult = null;
+        modResult.set(null);
         mSingleton.runOnUiThread(() -> {
             try {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -261,14 +261,13 @@ public class ZLAAActivity extends SDLActivity {
                 mSingleton.startActivityForResult(i, ADD_MOD);
             } catch (Exception e) {
                 Log.e(TAG, "no file picker", e);
-                modResult = "error\tThis device has no file picker.";
+                modResult.set("error\tThis device has no file picker.");
             }
         });
     }
 
     public static String takeModResult() {
-        String r = modResult;
-        modResult = null;
+        String r = modResult.getAndSet(null);
         return r;
     }
 
@@ -276,23 +275,23 @@ public class ZLAAActivity extends SDLActivity {
     private static void readMod(Uri uri) {
         String name = displayName(uri), low = name.toLowerCase(Locale.US);
         if (!low.endsWith(".zip") && !low.endsWith(".rar") && !low.endsWith(".7z")) {
-            modResult = "error\tThat isn't a .zip, .rar or .7z file.";
+            modResult.set("error\tThat isn't a .zip, .rar or .7z file.");
             return;
         }
         try {                                        /* (the file itself, open: ZLAA unpacks it, mod_archive.c) */
             ParcelFileDescriptor pfd = mSingleton.getContentResolver().openFileDescriptor(uri, "r");
             if (pfd == null) throw new java.io.IOException("it can't be opened");
-            modResult = "fd\t" + pfd.detachFd() + "\t" + name;
+            modResult.set("fd\t" + pfd.detachFd() + "\t" + name);
         } catch (Exception e) {
             Log.e(TAG, "add mod", e);
-            modResult = "error\tCouldn't open it: " + e.getMessage();
+            modResult.set("error\tCouldn't open it: " + e.getMessage());
         }
     }
 
     /* ---- updates: GitHub's latest release (the start screen's badge), downloaded and installed in the app ---- */
 
     /** The newest release's tag ("v0.1.2"); "" when the check failed (offline...); null while there is no answer. */
-    private static volatile String latestRelease;
+    private static final AtomicReference<String> latestRelease = new AtomicReference<>();
     /** That release's ZLAA.apk: where to download it, its size, its SHA-256 (hex; null if GitHub didn't give one) */
     private static volatile String apkUrl, apkSha256;
     private static volatile long apkSize;
@@ -342,7 +341,7 @@ public class ZLAAActivity extends SDLActivity {
 
     /** Asks GitHub for the newest release, in the background (5 s at most); the answer comes to takeLatestRelease(). */
     public static void checkForUpdate() {
-        latestRelease = null;
+        latestRelease.set(null);
         new Thread(() -> {
             String tag = "";
             try {
@@ -350,14 +349,13 @@ public class ZLAAActivity extends SDLActivity {
             } catch (Exception e) {
                 Log.i(TAG, "update check: " + e);
             }
-            latestRelease = tag;
+            latestRelease.set(tag);
         }, "update check").start();
     }
 
     /** The update check's answer once (see latestRelease), then null again. */
     public static String takeLatestRelease() {
-        String t = latestRelease;
-        latestRelease = null;
+        String t = latestRelease.getAndSet(null);
         return t;
     }
 
@@ -515,18 +513,18 @@ public class ZLAAActivity extends SDLActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode == ADD_MOD) {
-            if (resultCode != RESULT_OK || data == null || data.getData() == null) { modResult = ""; return; }
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) { modResult.set(""); return; }
             Uri uri = data.getData();
             new Thread(() -> readMod(uri)).start();
             return;
         }
         if (requestCode == EXPORT_SAVES || requestCode == IMPORT_SAVES) {   /* (the copying off the UI thread) */
-            if (resultCode != RESULT_OK || data == null) { savesResult = ""; return; }
+            if (resultCode != RESULT_OK || data == null) { savesResult.set(""); return; }
             ArrayList<Uri> uris = new ArrayList<>();
             if (data.getClipData() != null)
                 for (int i = 0; i < data.getClipData().getItemCount(); i++) uris.add(data.getClipData().getItemAt(i).getUri());
             else if (data.getData() != null) uris.add(data.getData());
-            if (uris.isEmpty()) { savesResult = ""; return; }
+            if (uris.isEmpty()) { savesResult.set(""); return; }
             if (requestCode == EXPORT_SAVES) new Thread(() -> writeExport(uris.get(0))).start();
             else new Thread(() -> readImport(uris)).start();
             return;
@@ -537,7 +535,7 @@ public class ZLAAActivity extends SDLActivity {
         }
         String path = "";
         if (resultCode == RESULT_OK && data != null && data.getData() != null) path = treeToPath(data.getData());
-        picked = path;
+        picked.set(path);
     }
 
     /** A folder chosen in the picker ("content://...tree/primary%3ALADump%2F1.0.0") as a file path

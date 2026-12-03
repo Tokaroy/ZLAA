@@ -50,6 +50,7 @@ extern char **environ;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static BuildState state;                             /* (under lock) */
 static volatile int cancel;
+static int worker;                                   /* a build thread is running, up to its last line (under lock) */
 static char exefs_dir[4096], game_dir[4096], lib_dir[4096], files_dir[4096], tool_dir[4200], work_dir[4200], log_dir[4200];
 static char game_id[17];
 static char stamp[96];                               /* "<game id> <toolchain id>": what translated C and objects are for */
@@ -58,6 +59,7 @@ static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t
 
 static void set_state(int step, double fraction, const char *detail) {
     pthread_mutex_lock(&lock);
+    if (state.step == BUILD_FAILED) { pthread_mutex_unlock(&lock); return; }   /* (stays, with its cause, until a retry) */
     state.step = step;
     if (fraction >= 0) state.fraction = fraction;
     if (detail) snprintf(state.detail, sizeof state.detail, "%s", detail);
@@ -168,7 +170,9 @@ static int unpack_toolchain(void) {
         *slash = 0;
         make_dirs(path);
         *slash = '/';
-        int fd = hdr[156] == '0' || hdr[156] == 0 ? open(path, O_CREAT | O_TRUNC | O_WRONLY, mode & 0777) : -1;
+        int regular = hdr[156] == '0' || hdr[156] == 0;
+        int fd = regular ? open(path, O_CREAT | O_TRUNC | O_WRONLY, mode & 0777) : -1;
+        if (regular && fd < 0) { SDL_CloseIO(io); return fail("couldn't write the build tools (is the storage full?)", NULL); }
         for (unsigned long long left = size; left;) {
             size_t chunk = left < sizeof buf ? (size_t)left : sizeof buf;
             if (SDL_ReadIO(io, buf, chunk) != chunk) { if (fd >= 0) close(fd); SDL_CloseIO(io); return fail("the build tools are damaged", NULL); }
@@ -583,13 +587,16 @@ static void *build_thread(void *arg) {
         printf("build: cancelled after %.0f s (what is done is kept)\n", now_s() - t0);
         set_state(BUILD_IDLE, 0, "");
     }
+    pthread_mutex_lock(&lock);
+    worker = 0;
+    pthread_mutex_unlock(&lock);
     return NULL;
 }
 
 int builder_start(const char *exefs, const char *lib_dir_for_game, int build_speed) {
     pthread_mutex_lock(&lock);
-    int busy = state.step > BUILD_IDLE && state.step < BUILD_DONE;
-    pthread_mutex_unlock(&lock);
+    int busy = worker || (state.step > BUILD_IDLE && state.step < BUILD_DONE);   /* (a failed build's thread may still */
+    pthread_mutex_unlock(&lock);                                                /*  be stopping its tools) */
     if (busy) return 0;
     snprintf(exefs_dir, sizeof exefs_dir, "%s", exefs);
     snprintf(game_dir, sizeof game_dir, "%s", lib_dir_for_game);
@@ -610,9 +617,16 @@ int builder_start(const char *exefs, const char *lib_dir_for_game, int build_spe
     memset(&state, 0, sizeof state);
     state.step = BUILD_PREPARING;
     state.started = now_s();
+    worker = 1;
     pthread_mutex_unlock(&lock);
     pthread_t t;
-    if (pthread_create(&t, NULL, build_thread, NULL) != 0) return -1;
+    if (pthread_create(&t, NULL, build_thread, NULL) != 0) {
+        pthread_mutex_lock(&lock);
+        worker = 0;
+        pthread_mutex_unlock(&lock);
+        fail("couldn't start building", NULL);
+        return -1;
+    }
     pthread_detach(t);
     return 0;
 }

@@ -214,6 +214,11 @@ static bool SDLCALL lifecycle(void *userdata, SDL_Event *e) {
 /* The first gamepad, once there is one: its events only come after it is opened (so the menus,
  * which run before the game reads input, open it too) */
 static void open_pad(void) {
+    if (pad && !SDL_GamepadConnected(pad)) {         /* (unplugged or out of battery: the next one that connects) */
+        printf("input: %s disconnected\n", SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "the controller");
+        SDL_CloseGamepad(pad);
+        pad = NULL;
+    }
     if (pad) return;
     int n = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
