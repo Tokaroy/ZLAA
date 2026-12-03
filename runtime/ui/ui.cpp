@@ -28,8 +28,10 @@ extern "C" {
 #include <time.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef LAA_VERSION
@@ -1056,8 +1058,9 @@ void show_mod_help(int i) {
     char what[1024];
     mods_describe(i, what, sizeof what);
     if (*what) h += "<p>Changes " + esc(what) + ".</p>";
+    if (m->not_needed) h += "<p>Not needed: ZLAA already runs the game at 60 fps.</p>";
     if (m->code_files) h += "<p class=\"bad\">This mod patches the game's code, so it won't work.</p>";
-    if (m->patch_files && !m->data_patches && !m->code_files)
+    if (m->patch_files && !m->data_patches && !m->code_files && !m->not_needed)
         h += "<p class=\"bad\">Patch is meant for another version of the game.</p>";
     if (!m->files && !m->patch_files) h += "<p class=\"bad\">Invalid/Nonexistent romfs/exefs.</p>";
     for (int j = 0; m->on && j < mods_count(); j++) {
@@ -1074,7 +1077,7 @@ void show_mod_help(int i) {
 void show_mods_help(const std::string &id) {
     std::string h;
     if (id == "mod-add")
-        h = "<heading>Add Mod</heading><p>Choose a mod's .zip file. Mod must be for Link's Awakening on Switch.</p>";
+        h = "<heading>Add Mod</heading><p>Choose a mod's .zip, .rar or .7z file. Mod must be for Link's Awakening on Switch.</p>";
     else if (id == "mod-folder")
         h = "<heading>Open Mods Folder</heading>";
     else if (id == "mod-remove")
@@ -1116,10 +1119,17 @@ void finish_add_mod(const std::string &zip_name) {
         closedir(d);
     }
     std::string name = zip_name;
-    if (name.size() > 4 && strcasecmp(name.c_str() + name.size() - 4, ".zip") == 0) name.resize(name.size() - 4);
-    if (names.size() == 1 && is_dir(work + "/" + names[0]) && strcasecmp(names[0].c_str(), "romfs") &&
-        strcasecmp(names[0].c_str(), "exefs") && strcasecmp(names[0].c_str(), "atmosphere"))
-        { from = work + "/" + names[0]; name = names[0]; }         /* (the zip holds one folder: the mod's name) */
+    for (const char *ext : { ".zip", ".rar", ".7z" })   /* (the archive's name without its ending) */
+        if (name.size() > strlen(ext) && strcasecmp(name.c_str() + name.size() - strlen(ext), ext) == 0) name.resize(name.size() - strlen(ext));
+    auto layout_folder = [](const std::string &n) {     /* (a folder of the layout, not a name: romfs, exefs,
+                                                            atmosphere, titles, contents, or the game's title id) */
+        if (n.size() == 16 && std::all_of(n.begin(), n.end(), [](char c) { return isxdigit((unsigned char)c); })) return true;
+        for (const char *l : { "romfs", "exefs", "atmosphere", "titles", "contents", "exefs_patches" })
+            if (strcasecmp(n.c_str(), l) == 0) return true;
+        return false;
+    };
+    if (names.size() == 1 && is_dir(work + "/" + names[0]) && !layout_folder(names[0]))
+        { from = work + "/" + names[0]; name = names[0]; }         /* (the archive holds one folder: the mod's name) */
     mods_sync();
     if (mods_same(from.c_str())) {
         remove_tree(work);
@@ -1151,11 +1161,39 @@ void finish_add_mod(const std::string &zip_name) {
     focus_id("mod-add");
 }
 
+/* The picked archive is unpacked on a thread of its own (big mods take seconds): 1 while it runs, 2 when done */
+std::atomic<int> mods_unpacking{0};
+std::string mods_unpack_name, mods_unpack_error;
+int mods_unpack_files;
+
 void poll_mods() {
+    if (mods_unpacking == 2) {
+        mods_unpacking = 0;
+        mods_waiting = 0;
+        if (mods_unpack_files > 0) { finish_add_mod(mods_unpack_name); return; }
+        remove_tree(mods_work_folder());
+        if (settings_doc && settings_doc->IsVisible() && tab == "Mods") { build_settings(); focus_id("mod-add"); }
+        mods_said(mods_unpack_files == 0 ? "The archive is empty." : "Couldn't unpack it: " + mods_unpack_error, true);
+        return;
+    }
     char r[600];
-    if (!mods_waiting || !host_mod_result(r, sizeof r)) return;
-    mods_waiting = 0;
+    if (!mods_waiting || mods_unpacking || !host_mod_result(r, sizeof r)) return;
     std::string a = r, what = a.substr(0, a.find('\t')), rest = a.find('\t') == std::string::npos ? "" : a.substr(a.find('\t') + 1);
+    if (what == "fd") {                                  /* ("fd\t<open file>\t<its name>") */
+        int fd = atoi(rest.c_str());
+        mods_unpack_name = rest.find('\t') == std::string::npos ? "" : rest.substr(rest.find('\t') + 1);
+        mods_unpacking = 1;
+        std::string dir = mods_work_folder();
+        std::thread([fd, dir] {
+            char err[512] = "";
+            int n = host_unpack_mod(fd, dir.c_str(), err, sizeof err);
+            mods_unpack_error = err;
+            mods_unpack_files = n;
+            mods_unpacking = 2;
+        }).detach();
+        return;
+    }
+    mods_waiting = 0;
     if (a.empty() || what == "error") {
         if (what == "error") remove_tree(mods_work_folder());
         if (settings_doc && settings_doc->IsVisible() && tab == "Mods") { build_settings(); focus_id("mod-add"); }
@@ -1175,7 +1213,7 @@ std::string mods_rows() {
     }
     for (int i = 0; i < mods_count(); i++) {
         Mod *m = mods_get(i);
-        bool loses = mod_loses(i) || (!m->files && !m->data_patches);
+        bool loses = mod_loses(i) || (!m->files && !m->data_patches && !m->not_needed);
         rows += "<row id=\"mod-" + std::to_string(i) + "\"" + lock + "><key>" + esc(m->name) + (loses ? " <icon class=\"warn\"/>" : "") +
                 "</key><value><icon class=\"left\"/><span>" + (m->on ? "On" : "Off") + "</span><icon class=\"right\"/></value></row>";
     }

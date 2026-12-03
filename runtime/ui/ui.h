@@ -52,7 +52,8 @@ void host_export_saves(const char *dir);  /* Android: the save dialog, then dir'
 void host_import_saves(const char *dir);  /* Android: the file picker; the chosen .zip / save files into dir */
 int host_saves_result(char *out, size_t size);   /* 0 = no answer yet; "" cancelled, "ok\t<name>", "error\t<why>" */
 void host_add_mod(const char *dir);       /* Android: the file picker; the chosen .zip unpacked into dir */
-int host_mod_result(char *out, size_t size);     /* as host_saves_result ("ok\t<the zip's name>") */
+int host_mod_result(char *out, size_t size);     /* as host_saves_result ("fd\t<open file>\t<its name>") */
+int host_unpack_mod(int fd, const char *dir, char *err, size_t size);   /* that file unpacked into dir: files, or -1 */
 
 /* Button Remapping (Settings > Input): the menu asks for a controller button; main.c hands it the next one pressed
  * (a source: an SDL gamepad button, or 100 / 101 for the left / right trigger) */

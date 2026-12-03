@@ -32,6 +32,7 @@ typedef struct {
     int replaced, added, lost;    /* game files it replaced; files it added; its files another mod won */
     int data_patches, code_files; /* data patches applied; patch files skipped because they change code */
     int other_files;              /* patch files for another version of the game (or unreadable) */
+    int not_needed;               /* code patch files ZLAA recognises and doesn't need (the 60 fps patch) */
 } Mod;
 
 const char *mods_folder(void);

@@ -7,6 +7,7 @@ import android.content.pm.PackageInstaller;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
@@ -242,13 +243,13 @@ public class ZLAAActivity extends SDLActivity {
         }
     }
 
-    /* ---- Add Mod (Settings > Mods): a mod's .zip through Android's file picker, unpacked into a work folder in the
-     * mods folder; the native side (ui.cpp) names it and checks it. takeModResult() as takeSavesResult(). ---- */
-    private static volatile String modResult, modDir;
+    /* ---- Add Mod (Settings > Mods): a mod's .zip, .rar or .7z through Android's file picker, handed to the native
+     * side open ("fd\t<fd>\t<name>"), which unpacks it (mod_archive.c), names it and checks it (ui.cpp).
+     * takeModResult() as takeSavesResult(). ---- */
+    private static volatile String modResult;
 
     public static void addMod(String dir) {
         modResult = null;
-        modDir = dir;
         mSingleton.runOnUiThread(() -> {
             try {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -268,30 +269,20 @@ public class ZLAAActivity extends SDLActivity {
         return r;
     }
 
-    /** The picked .zip unpacked into modDir (made anew); entries that would land outside it are refused */
+    /** The picked archive, checked by its name and opened for the native side */
     private static void readMod(Uri uri) {
-        String name = displayName(uri);
-        if (!name.toLowerCase(Locale.US).endsWith(".zip")) {
-            modResult = "error\tThat isn't a .zip file.";
+        String name = displayName(uri), low = name.toLowerCase(Locale.US);
+        if (!low.endsWith(".zip") && !low.endsWith(".rar") && !low.endsWith(".7z")) {
+            modResult = "error\tThat isn't a .zip, .rar or .7z file.";
             return;
         }
-        try (InputStream in = mSingleton.getContentResolver().openInputStream(uri); ZipInputStream zip = new ZipInputStream(in)) {
-            File dir = new File(modDir);
-            dir.mkdirs();
-            String root = dir.getCanonicalPath() + File.separator;
-            int n = 0;
-            for (ZipEntry e; (e = zip.getNextEntry()) != null;) {
-                File f = new File(dir, e.getName());
-                if (!f.getCanonicalPath().startsWith(root)) throw new java.io.IOException("a path outside the mod: " + e.getName());
-                if (e.isDirectory()) { f.mkdirs(); continue; }
-                f.getParentFile().mkdirs();
-                try (OutputStream out = new FileOutputStream(f)) { copy(zip, out); }
-                n++;
-            }
-            modResult = n > 0 ? "ok\t" + name : "error\tThe .zip is empty.";
+        try {                                        /* (the file itself, open: ZLAA unpacks it, mod_archive.c) */
+            ParcelFileDescriptor pfd = mSingleton.getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd == null) throw new java.io.IOException("it can't be opened");
+            modResult = "fd\t" + pfd.detachFd() + "\t" + name;
         } catch (Exception e) {
             Log.e(TAG, "add mod", e);
-            modResult = "error\tCouldn't unpack it: " + e.getMessage();
+            modResult = "error\tCouldn't open it: " + e.getMessage();
         }
     }
 

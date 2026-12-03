@@ -23,6 +23,9 @@
 #include "guest_memory.h"
 #include "nso_loader.h"
 #include "mods.h"
+#ifdef LAA_HAVE_ARCHIVE
+#include "mod_archive.h"
+#endif
 #include "kernel.h"
 #include "romfs.h"
 #include "hle.h"
@@ -641,6 +644,15 @@ static int take_string(const char *method, char *out, size_t size) {
 static int take_string(const char *method, char *out, size_t size);
 int host_saves_result(char *out, size_t size) { return take_string("takeSavesResult", out, size); }
 int host_mod_result(char *out, size_t size) { return take_string("takeModResult", out, size); }
+int host_unpack_mod(int fd, const char *dir, char *err, size_t size) {
+#ifdef LAA_HAVE_ARCHIVE
+    return mod_unpack(fd, dir, err, size);
+#else
+    close(fd);
+    snprintf(err, size, "this build can't unpack archives");
+    return -1;
+#endif
+}
 
 int host_picked_folder(char *out, size_t size) {
     if (getenv("LAA_TEST_PICK")) { snprintf(out, size, "%s", getenv("LAA_TEST_PICK")); return 1; }   /* (tests: no picker) */
@@ -689,6 +701,7 @@ void host_import_saves(const char *dir) { (void)dir; }
 int host_saves_result(char *out, size_t size) { (void)out; (void)size; return 0; }
 void host_add_mod(const char *dir) { (void)dir; }
 int host_mod_result(char *out, size_t size) { (void)out; (void)size; return 0; }
+int host_unpack_mod(int fd, const char *dir, char *err, size_t size) { (void)fd; (void)dir; snprintf(err, size, "-"); return -1; }
 void host_request_files_access(void) {}
 int host_build_start(const char *exefs, int speed) { (void)exefs; (void)speed; return -1; }   /* (the desktop: CMake) */
 int host_build_progress(double *fraction, char *detail, size_t size, double *elapsed, int *cooling) {

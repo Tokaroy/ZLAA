@@ -101,6 +101,24 @@ static int count_patches(const char *dir) {
     return n;
 }
 
+/* Atmosphere's other layout for patches: atmosphere/exefs_patches/<name>/<build id>.ips: the first folder in an
+ * "exefs_patches" folder (or that folder itself) that holds patch files */
+static char *patches_dir(const char *root) {
+    char *dir = find_dir(root, "exefs_patches", NULL);
+    if (!dir || count_patches(dir)) return dir;
+    DIR *h = opendir(dir);
+    struct dirent *d;
+    char *found = NULL;
+    while (h && !found && (d = readdir(h)) != NULL) {
+        if (d->d_name[0] == '.') continue;
+        char *sub = join(dir, d->d_name);
+        if (is_dir(sub) && count_patches(sub)) found = sub; else free(sub);
+    }
+    if (h) closedir(h);
+    free(dir);
+    return found;
+}
+
 static int cmp_str(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
 static int cmp_entry(const void *a, const void *b) { return strcasecmp(((const Entry *)a)->m.name, ((const Entry *)b)->m.name); }
 
@@ -128,6 +146,7 @@ int mods_scan(void) {
         e->m.romfs = find_dir(full, "romfs", NULL);
         if (!e->m.romfs) e->m.romfs = find_dir(full, NULL, "region_common");   /* (the game's folders without "romfs") */
         e->m.exefs = find_dir(full, "exefs", NULL);
+        if (!e->m.exefs) e->m.exefs = patches_dir(full);
         if (e->m.romfs) add_paths(e, e->m.romfs, "");
         if (e->npaths) qsort(e->paths, (size_t)e->npaths, sizeof *e->paths, cmp_str);
         e->m.files = e->npaths;
@@ -680,9 +699,30 @@ static const GameModule *module_for(const GameImage *img, const char *id) {
     return NULL;
 }
 
+/* Code patches ZLAA recognises and doesn't need: "Stable 60fps" (GameBanana) turns the two calls that count missed
+ * vsyncs into NOPs, so the game never drops into its 30 fps mode; ZLAA keeps the game at 60 fps anyway */
+static const struct { const char *build; uint64_t off[2]; } fps60[] = {
+    { "AE16F71E002AF8CB", { 0x1019608, 0x1019628 } },     /* 1.0.0 */
+    { "909E904AF78AC1B8", { 0x10196D8, 0x10196F8 } },     /* 1.0.1 (and 1.1.0: the same main) */
+};
+
+static int is_fps60(const GameModule *gm, const PatchFile *f) {
+    char id[17];
+    for (int b = 0; b < 8; b++) sprintf(id + 2 * b, "%02X", gm->build_id[b]);
+    for (size_t k = 0; k < sizeof fps60 / sizeof *fps60; k++) {
+        if (strcmp(id, fps60[k].build) != 0 || f->n != 2) continue;
+        int hits = 0;
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < 2; j++)
+                hits += f->p[i].off == fps60[k].off[j] && f->p[i].len == 4 && !memcmp(f->p[i].bytes, "\x1f\x20\x03\xd5", 4);
+        if (hits == 2) return 1;
+    }
+    return 0;
+}
+
 /* One mod's patch files against the game's modules: written into memory (dry = 0), or only counted (the menu) */
 static void patch_mod(Mod *m, const GameImage *img, int dry) {
-    m->data_patches = m->code_files = m->other_files = 0;
+    m->data_patches = m->code_files = m->other_files = m->not_needed = 0;
     DIR *h = opendir(m->exefs);
     struct dirent *d;
     while (h && (d = readdir(h)) != NULL) {
@@ -712,7 +752,10 @@ static void patch_mod(Mod *m, const GameImage *img, int dry) {
                 if (a < gm->text_off + gm->text_size && e > gm->text_off) code++;
                 if (e > gm->data_off + gm->data_size) outside++;
             }
-            if (code || outside) {
+            if (code && !outside && is_fps60(gm, &f)) {
+                m->not_needed++;
+                if (!dry) printf("mods: %s: %s is the 60 fps patch: not needed (ZLAA keeps the game at 60 fps)\n", m->name, d->d_name);
+            } else if (code || outside) {
                 m->code_files++;
                 if (!dry) printf("mods: %s: %s changes the game's code (%d of %d patches): skipped (the code is translated "
                                  "ahead of time, so code patches can't work in ZLAA)\n", m->name, d->d_name, code, f.n);
