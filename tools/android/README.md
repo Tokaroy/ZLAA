@@ -23,6 +23,8 @@ installed system-wide.
    ```
 4. **The menus' libraries** (RmlUi + FreeType, static; downloaded into `~/laar-build/deps/src`), for Android and the
    desktop: `tools/build_ui_deps.sh` (without them the app starts the game straight away, with no menus).
+5. **Add Mod's unpacker** (libarchive + liblzma, static, Android only): `tools/build_archive_deps.sh` (without them
+   Add Mod can't unpack mods).
 
 ## Building
 
