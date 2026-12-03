@@ -31,7 +31,7 @@ your romfs ───────────────────────
 ```
 
 > [!NOTE]
-> Made for **Android 11+ handhelds and phones** (arm64, Vulkan 1.3). So far I have only tested on an **AYN Thor** (Snapdragon 8 Gen 2, Adreno 740). If you try another device, please say how it went.
+> Made for **Android 11+ handhelds and phones** (arm64, Vulkan 1.3). So far I have only tested on an **AYN Thor** (Snapdragon 8 Gen 2). If you try another device, please say how it went.
 
 ![The start screen](docs/start_screen.jpg)
 
@@ -39,7 +39,7 @@ your romfs ───────────────────────
 
 <table>
   <tr><td><b>Android</b></td><td>11 or newer, 64-bit (arm64-v8a)</td></tr>
-  <tr><td><b>Graphics</b></td><td>Vulkan 1.3 (tested on the Adreno 740)</td></tr>
+  <tr><td><b>Graphics</b></td><td>Vulkan 1.3</td></tr>
   <tr><td><b>Memory</b></td><td>8 GB or more (tested on 16 GB)</td></tr>
   <tr><td><b>Space</b></td><td>About 6 GB for your game files, 130 MB for the built game, and some room while it builds</td></tr>
   <tr><td><b>Controls</b></td><td>A controller, or the on-screen touch controls</td></tr>
@@ -69,9 +69,15 @@ ZLAA is young. The first areas of the game (Mabe Village, Toronbo Shores, Myster
 **Menus**
 
 - A start screen and a pause menu on the Home/Mode button or Android's Back button.
-- Settings for console mode, an FPS counter and its corner, Nintendo or Xbox button layout, button remapping, stick dead zone, volume, skipping the start screen, and a note while shaders compile.
+- Settings for console mode, an FPS counter and its corner, Nintendo or Xbox button layout, button remapping, stick dead zone, volume, skipping the start screen, and mods.
 
 ![Settings: video, input, audio, interface](docs/settings.jpg)
+
+**Mods**
+
+- Add a mod's `.zip`, `.rar` or `.7z` in Settings › Mods.
+- Several mods can be on at once (if two change the same thing, the one turned on last takes priority).
+- Mods that patch the game's code (like Ultrawide) don't work and the game will mark them in red and skip them.
 
 **Game Files**
 
@@ -99,7 +105,7 @@ In ZLAA, open **Settings → Interface → Game Files**. Android asks for **All 
 
 ### 4. Build the game
 
-Choose **Build Game**. ZLAA converts your copy's code and compiles it for your device. This happens once per game version and takes about 55 minutes on the AYN Thor at the default **Balanced** speed. **Cool** runs cooler and takes about twice as long; **Fast** runs warmer. At any speed it pauses when the device gets too warm. Leave ZLAA open, plugged in if you can. If it gets closed, the build picks up where it stopped. Afterwards, **Settings → Interface → Free Up Space** clears what the build left behind.
+Choose **Build Game**. ZLAA converts your copy's code and compiles it for your device. This happens once per game version and takes about 30 minutes on the AYN Thor at the default **Balanced** speed. **Cool** runs cooler and takes about twice as long; **Fast** runs warmer. At any speed it pauses when the device gets too warm. Leave ZLAA open, plugged in if you can. If it gets closed, the build picks up where it stopped. Afterwards, **Settings → Interface → Free Up Space** clears what the build left behind.
 
 What gets built stays on your device. It's made from your own files and never leaves it.
 
@@ -152,6 +158,7 @@ python recompiler/recomp.py <your game>/exefs -o ~/zlaa-gen --no-comments
 - The [SPIR-V headers](https://github.com/KhronosGroup/SPIRV-Headers) from the Khronos Group (`runtime/render/shader/spirv`)
 - [Capstone](https://www.capstone-engine.org), [Unicorn](https://www.unicorn-engine.org), [pyelftools](https://github.com/eliben/pyelftools) and [python-lz4](https://github.com/python-lz4/python-lz4) in the recompiler and its tests
 - [libvpx](https://chromium.googlesource.com/webm/libvpx) for movies in the desktop build
+- [libarchive](https://libarchive.org) and liblzma from [XZ Utils](https://tukaani.org/xz/), which unpack mods
 
 # Legal
 

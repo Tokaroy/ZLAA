@@ -1058,7 +1058,7 @@ void show_mod_help(int i) {
     char what[1024];
     mods_describe(i, what, sizeof what);
     if (*what) h += "<p>Changes " + esc(what) + ".</p>";
-    if (m->not_needed) h += "<p>Not needed: ZLAA already runs the game at 60 fps.</p>";
+    if (m->not_needed) h += "<p>Error: incompatible mod</p>";   /* (the 60 fps patch: not needed, ZLAA keeps 60 fps) */
     if (m->code_files) h += "<p class=\"bad\">This mod patches the game's code, so it won't work.</p>";
     if (m->patch_files && !m->data_patches && !m->code_files && !m->not_needed)
         h += "<p class=\"bad\">Patch is meant for another version of the game.</p>";
